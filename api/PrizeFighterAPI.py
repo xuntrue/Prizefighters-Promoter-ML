@@ -1,10 +1,10 @@
 from __future__ import annotations
-
-import logging
 from datetime import date
 from pathlib import Path
 
-from . import countries, database, fighters, game_state, weight_classes
+import logging
+
+from . import countries, database, fighters, game_state, records, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -17,12 +17,14 @@ from .fighters import (
     age_years_months,
     format_fighter_name,
 )
+from .records import FighterRecord
 from .weight_classes import MAX_CLASS_LIMIT_LBS, WEIGHT_FLOOR_LBS
 
 __all__ = [
     "PrizefighterAPI", "NewFighter", "STANCES", "STYLES", "NICKNAME_PLACEMENTS",
     "MIN_WEIGHT_LBS", "MAX_WEIGHT_LBS", "MIN_REACH_IN", "MAX_REACH_IN",
     "format_fighter_name", "age_years_months", "WEIGHT_FLOOR_LBS", "MAX_CLASS_LIMIT_LBS",
+    "FighterRecord",
 ]
 
 logger = logging.getLogger(__name__)
@@ -80,7 +82,7 @@ class PrizefighterAPI:
 
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:
-        """ Sign a fighter as of the current in-game date; returns the FighterID """
+        """Sign a fighter as of the current in-game date; returns the FighterID."""
         with self._connect() as conn:
             signed_on = game_state.get_in_game_date(conn)
             return fighters.sign_fighter(conn, fighter, signed_on)
@@ -92,6 +94,31 @@ class PrizefighterAPI:
     def list_fighters(self) -> list[dict]:
         with self._connect() as conn:
             return fighters.list_fighters(conn)
+
+    # --- fighter records ---------------------------------------------------
+    def create_record(self, fighter_id: int, record: FighterRecord | None = None) -> int:
+        with self._connect() as conn:
+            return records.create_record(conn, fighter_id, record)
+
+    def get_record(self, record_id: int) -> dict | None:
+        with self._connect() as conn:
+            return records.get_record(conn, record_id)
+
+    def get_record_for_fighter(self, fighter_id: int) -> dict | None:
+        with self._connect() as conn:
+            return records.get_record_for_fighter(conn, fighter_id)
+
+    def list_records(self) -> list[dict]:
+        with self._connect() as conn:
+            return records.list_records(conn)
+
+    def update_record(self, record_id: int, record: FighterRecord) -> None:
+        with self._connect() as conn:
+            records.update_record(conn, record_id, record)
+
+    def delete_record(self, record_id: int) -> None:
+        with self._connect() as conn:
+            records.delete_record(conn, record_id)
 
     # --- in-game date ------------------------------------------------------
     def get_in_game_date(self) -> date:

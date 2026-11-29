@@ -11,7 +11,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 DB_FILENAME = "prizefighters.db"
 
 # Bump this and add a migration step in initialize() whenever the schema changes
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = f"""
 -- One row only (id is pinned to 1): the simulation's own calendar.
@@ -52,10 +52,21 @@ CREATE TABLE IF NOT EXISTS fighters (
     UNIQUE (first_name, last_name, birthdate)
 );
 
+-- One professional record per fighter (UNIQUE makes it one-to-one).
+CREATE TABLE IF NOT EXISTS records (
+    record_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    fighter_id INTEGER NOT NULL UNIQUE REFERENCES fighters (fighter_id) ON DELETE CASCADE,
+    wins       INTEGER NOT NULL DEFAULT 0 CHECK (wins >= 0),
+    ko_wins    INTEGER NOT NULL DEFAULT 0 CHECK (ko_wins >= 0),
+    losses     INTEGER NOT NULL DEFAULT 0 CHECK (losses >= 0),
+    draws      INTEGER NOT NULL DEFAULT 0 CHECK (draws >= 0),
+    CHECK (ko_wins <= wins)
+);
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
-# Standard professional divisions. Edit to match the game's own list
+# Standard professional divisions. Edit to match the game's own list.
 DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
     ("Minimumweight", 105),
     ("Light Flyweight", 108),
@@ -102,14 +113,19 @@ def initialize(db_path: Path) -> None:
                 f"code understands ({SCHEMA_VERSION})."
             )
         if version < SCHEMA_VERSION:
-            conn.executescript(SCHEMA)  # fresh database; add migrations here later
+            # Every statement is CREATE ... IF NOT EXISTS, so this builds a fresh
+            # database and also upgrades an older one by adding what is missing
+            conn.executescript(SCHEMA)
+            if version == 1:
+                # v1 -> v2: fighters signed before records existed get an all-zero record
+                conn.execute("INSERT INTO records (fighter_id) SELECT fighter_id FROM fighters")
 
         if conn.execute("SELECT COUNT(*) FROM weight_classes").fetchone()[0] == 0:
             conn.executemany(
                 "INSERT INTO weight_classes (name, max_weight_lbs) VALUES (?, ?)",
                 DEFAULT_WEIGHT_CLASSES,
             )
-        # Placeholder until the user sets the real in-game date in the UI.
+        # Placeholder until the user sets the real in-game date in the UI
         conn.execute(
             "INSERT OR IGNORE INTO game_state (id, in_game_date) VALUES (1, ?)",
             (date.today().isoformat(),),

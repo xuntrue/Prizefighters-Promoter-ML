@@ -4,12 +4,12 @@ from datetime import date
 import calendar
 import random
 
-from PySide6.QtCore import QDate, QSize, Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
-    QDateEdit,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -29,6 +29,7 @@ from api.PrizeFighterAPI import (
     NICKNAME_PLACEMENTS,
     STANCES,
     STYLES,
+    FighterRecord,
     NewFighter,
     PrizefighterAPI,
     age_years_months,
@@ -38,9 +39,14 @@ from api.PrizeFighterAPI import (
 EMPTY = "\u2014"  # em dash, shown for unfilled preview fields
 FLAG_SIZE = QSize(128, 86)
 DEFAULT_AGE_FOR_BIRTH_YEAR = 25
+RECORD_SPIN_MAX = 999  # UI limit for each record field
 
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
+
+def _format_record(wins: int, ko_wins: int, losses: int, draws: int) -> str:
+    """ Boxing-style W-L-D with knockouts, e.g. '12-1-0 (9 KOs)' """
+    return f"{wins}-{losses}-{draws} ({_plural(ko_wins, 'KO')})"
 
 class AddFightersTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -76,7 +82,7 @@ class AddFightersTab(QWidget):
 
         self.country = QComboBox()
         self.country.setPlaceholderText("Select a country")
-        for c in sorted(self.api.get_countries(), key=lambda c: c["a2"]): # sorty by A2 code
+        for c in self.api.get_countries():
             self._country_names[c["a2"]] = c["name"]
             flag = self.api.get_flag_path(c["a2"])
             icon = QIcon(str(flag)) if flag else QIcon()
@@ -107,6 +113,13 @@ class AddFightersTab(QWidget):
         self.style = QComboBox()
         self.style.addItems(STYLES)
 
+        self.wins = QSpinBox()
+        self.ko_wins = QSpinBox()
+        self.losses = QSpinBox()
+        self.draws = QSpinBox()
+        for spin in (self.wins, self.ko_wins, self.losses, self.draws):
+            spin.setRange(0, RECORD_SPIN_MAX)
+
         form.addRow("First name *", self.first_name)
         form.addRow("Last name *", self.last_name)
         form.addRow("Nickname", self.nickname)
@@ -118,6 +131,27 @@ class AddFightersTab(QWidget):
         form.addRow("Reach *", self.reach)
         form.addRow("Stance *", self.stance)
         form.addRow("Style *", self.style)
+
+        # Professional record: spacer, heading, then a 2x2 grid
+        spacer = QWidget()
+        spacer.setFixedHeight(12)
+        form.addRow(spacer)
+        record_heading = QLabel("Professional record")
+        record_heading.setStyleSheet("font-weight: bold;")
+        form.addRow(record_heading)
+
+        record_grid = QGridLayout()
+        record_grid.addWidget(QLabel("Wins"), 0, 0)
+        record_grid.addWidget(self.wins, 0, 1)
+        record_grid.addWidget(QLabel("KO wins"), 0, 2)
+        record_grid.addWidget(self.ko_wins, 0, 3)
+        record_grid.addWidget(QLabel("Losses"), 1, 0)
+        record_grid.addWidget(self.losses, 1, 1)
+        record_grid.addWidget(QLabel("Draws"), 1, 2)
+        record_grid.addWidget(self.draws, 1, 3)
+        record_grid.setColumnStretch(1, 1)
+        record_grid.setColumnStretch(3, 1)
+        form.addRow(record_grid)
 
         buttons = QHBoxLayout()
         self.clear_button = QPushButton("Clear")
@@ -142,15 +176,8 @@ class AddFightersTab(QWidget):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        date_box = QGroupBox("In-game date")
-        date_layout = QHBoxLayout(date_box)
-        self.date_edit = QDateEdit()
-        self.date_edit.setCalendarPopup(True)
-        self.date_edit.setDisplayFormat("d MMMM yyyy")
-        self.update_date_button = QPushButton("Update")
-        date_layout.addWidget(self.date_edit, 1)
-        date_layout.addWidget(self.update_date_button)
-        layout.addWidget(date_box)
+        self.date_label = QLabel()
+        layout.addWidget(self.date_label)
 
         preview_box = QGroupBox("Preview")
         preview_layout = QVBoxLayout(preview_box)
@@ -176,12 +203,14 @@ class AddFightersTab(QWidget):
         self.reach_label = QLabel(EMPTY)
         self.stance_label = QLabel(EMPTY)
         self.style_label = QLabel(EMPTY)
+        self.record_label = QLabel(EMPTY)
         details.addRow("From", self.origin_label)
         details.addRow("Age", self.age_label)
         details.addRow("Weight class", self.class_label)
         details.addRow("Reach", self.reach_label)
         details.addRow("Stance", self.stance_label)
         details.addRow("Style", self.style_label)
+        details.addRow("Record", self.record_label)
         preview_layout.addLayout(details)
         preview_layout.addStretch()
 
@@ -196,24 +225,26 @@ class AddFightersTab(QWidget):
         self.birth_month.currentIndexChanged.connect(self._sync_day_range)
         self.birth_year.valueChanged.connect(self._sync_day_range)
         self.nickname.textChanged.connect(self._sync_placement_enabled)
+        self.wins.valueChanged.connect(self._sync_ko_range)
 
         for line_edit in (self.first_name, self.last_name, self.nickname, self.hometown):
             line_edit.textChanged.connect(self._update_preview)
         for combo in (self.placement, self.country, self.birth_month, self.stance, self.style):
             combo.currentIndexChanged.connect(self._update_preview)
-        for spin in (self.birth_day, self.birth_year, self.weight, self.reach):
+        for spin in (self.birth_day, self.birth_year, self.weight, self.reach,
+                     self.wins, self.ko_wins, self.losses, self.draws):
             spin.valueChanged.connect(self._update_preview)
 
         self.random_day_button.clicked.connect(self._random_day)
-        self.update_date_button.clicked.connect(self._save_in_game_date)
         self.clear_button.clicked.connect(self._reset_form)
         self.sign_button.clicked.connect(self._sign_fighter)
 
     def refresh(self) -> None:
-        """ Reload the saved in-game date (called when this tab is shown) """
+        """Reload the saved in-game date (called when this tab is shown)."""
         self._in_game_date = self.api.get_in_game_date()
-        d = self._in_game_date
-        self.date_edit.setDate(QDate(d.year, d.month, d.day))
+        self.date_label.setText(
+            f"In-game date: {self._in_game_date.strftime('%d %B %Y')} (change it in Settings)"
+        )
         self._update_preview()
 
     # ------------------------------------------------------------------ #
@@ -221,6 +252,9 @@ class AddFightersTab(QWidget):
     # ------------------------------------------------------------------ #
     def _sync_placement_enabled(self) -> None:
         self.placement.setEnabled(bool(self.nickname.text().strip()))
+
+    def _sync_ko_range(self) -> None:
+        self.ko_wins.setMaximum(self.wins.value())  # KO wins can never exceed wins
 
     def _sync_day_range(self) -> None:
         days = calendar.monthrange(self.birth_year.value(), self.birth_month.currentIndex() + 1)[1]
@@ -235,14 +269,6 @@ class AddFightersTab(QWidget):
             return None
         return date(self.birth_year.value(), self.birth_month.currentIndex() + 1, self.birth_day.value())
 
-    def _save_in_game_date(self) -> None:
-        qd = self.date_edit.date()
-        new_date = date(qd.year(), qd.month(), qd.day())
-        self.api.set_in_game_date(new_date)
-        self._in_game_date = new_date
-        self.status_label.setText(f"In-game date set to {new_date.strftime('%d %B %Y')}.")
-        self._update_preview()
-
     def _reset_form(self) -> None:
         for line_edit in (self.first_name, self.last_name, self.nickname, self.hometown):
             line_edit.clear()
@@ -255,6 +281,9 @@ class AddFightersTab(QWidget):
         self.reach.setValue(69)
         self.stance.setCurrentIndex(0)
         self.style.setCurrentIndex(0)
+        for spin in (self.wins, self.ko_wins, self.losses, self.draws):
+            spin.setValue(0)
+        self._sync_ko_range()
         self._sync_day_range()
         self._sync_placement_enabled()
         self._update_preview()
@@ -296,6 +325,9 @@ class AddFightersTab(QWidget):
         self.reach_label.setText(f"{self.reach.value()} in")
         self.stance_label.setText(self.stance.currentText())
         self.style_label.setText(self.style.currentText())
+        self.record_label.setText(
+            _format_record(self.wins.value(), self.ko_wins.value(), self.losses.value(), self.draws.value())
+        )
 
     def _show_flag(self, code: str | None) -> None:
         pixmap = QPixmap()
@@ -349,6 +381,12 @@ class AddFightersTab(QWidget):
             style=self.style.currentText(),
             nickname=nickname,
             nickname_placement=self.placement.currentText() if nickname else None,
+            record=FighterRecord(
+                wins=self.wins.value(),
+                ko_wins=self.ko_wins.value(),
+                losses=self.losses.value(),
+                draws=self.draws.value(),
+            ),
         )
         try:
             fighter_id = self.api.sign_fighter(fighter)
