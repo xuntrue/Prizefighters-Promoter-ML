@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
-from . import weight_classes
+from . import records, weight_classes
+from .records import FighterRecord
 
 STANCES = ("Orthodox", "Southpaw")
 STYLES = ("In Fighter", "Out Boxer", "Brawler", "Boxer Puncher")
@@ -14,10 +15,12 @@ MIN_WEIGHT_LBS, MAX_WEIGHT_LBS = weight_classes.WEIGHT_FLOOR_LBS, 300
 MIN_REACH_IN, MAX_REACH_IN = 63, 75
 
 _SELECT_FIGHTER = """
-    SELECT f.*, wc.name AS weight_class, c.name AS country_name
+    SELECT f.*, wc.name AS weight_class, c.name AS country_name,
+        r.record_id, r.wins, r.ko_wins, r.losses, r.draws
     FROM fighters f
     JOIN weight_classes wc ON wc.weight_class_id = f.weight_class_id
     JOIN countries c ON c.a2 = f.country
+    LEFT JOIN records r ON r.fighter_id = f.fighter_id
 """
 
 @dataclass(frozen=True)
@@ -33,6 +36,7 @@ class NewFighter:
     style: str
     nickname: str | None = None
     nickname_placement: str | None = None
+    record: FighterRecord = field(default_factory=FighterRecord)
 
 def format_fighter_name(
     first: str, last: str, nickname: str | None = None, placement: str | None = None
@@ -69,6 +73,8 @@ def sign_fighter(conn: sqlite3.Connection, fighter: NewFighter, signed_on: date)
     country = fighter.country.strip().upper()
 
     errors: list[str] = []
+    errors.extend(records.record_errors(fighter.record))
+
     if not first:
         errors.append("First name is required.")
     if not last:
@@ -119,7 +125,11 @@ def sign_fighter(conn: sqlite3.Connection, fighter: NewFighter, signed_on: date)
                 f"{first} {last} (born {fighter.birthdate.isoformat()}) is already signed."
             ) from exc
         raise
-    return cursor.lastrowid
+
+    fighter_id = cursor.lastrowid
+    records.create_record(conn, fighter_id, fighter.record)  # same transaction as the fighter
+
+    return fighter_id
 
 # --- READ ---
 def get_fighter(conn: sqlite3.Connection, fighter_id: int) -> dict | None:
