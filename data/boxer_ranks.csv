@@ -1,0 +1,16 @@
+layer,priority,rank,min_fights,max_fights,min_years_pro,min_age,max_age,min_win_pct,win_pct_below,min_divisions_won,requires_undisputed,currently_holds_title,has_held_title,max_fights_since_title_loss,min_title_defences,min_quality_wins,peak_p4p_rank_max,peak_division_rank_max,current_division_rank_max,current_division_rank_min,stoppage_loss_pct_below,min_fans
+legacy,1,GOAT,40,,12,,,87.5,,3,,,,,10,15,1,,,,,50000
+legacy,2,GOAT,40,,12,,,87.5,,2,TRUE,,,,10,15,1,,,,,50000
+legacy,3,Legend,35,,10,,,85,,2,,,,,8,12,5,,,,,40000
+legacy,4,Hall of Famer,25,,8,,,82.5,,2,,,,,5,8,10,,,,,30000
+legacy,5,Hall of Famer,25,,8,,,82.5,,1,TRUE,,,,5,8,10,,,,,30000
+legacy,6,Superstar,20,,5,,,80,,1,,,,,3,5,15,,,,,20000
+status,1,Champion,,,,,,,,,,TRUE,,,,,,,,,,
+status,2,Former Champion,,,,,36,,,,,FALSE,TRUE,,,,,,15,,,
+status,3,Former Champion,,,,,36,,,,,FALSE,TRUE,3,,,,,,,,
+status,4,Contender,10,,,,,70,,,,,,,,,,,15,,,
+status,5,Prospect,1,15,,,25,80,,,,,,,,,,,,16,,
+status,6,Gatekeeper,20,,,29,,60,,,,,,,,3,,10,,16,,
+status,7,Journeyman,15,,,,,,55,,,,,,,,,,,,30,
+status,8,Prizefighter,5,,,,,,,,,,,,,,,,,,,
+status,9,Novice,0,4,,,,,,,,,,,,,,,,,,
