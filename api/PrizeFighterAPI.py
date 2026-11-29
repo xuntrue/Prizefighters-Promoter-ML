@@ -1,62 +1,103 @@
-from . import arenas as _arenas
-from . import countries as _countries
-from . import flags as _flags
-from ._storage import NotFoundError, DuplicateError
+from __future__ import annotations
 
-class PrizeFighterAPI:
-    NotFoundError = NotFoundError
-    DuplicateError = DuplicateError
+import logging
+from datetime import date
+from pathlib import Path
 
-    # === Countries ===
-    def get_countries(self):
-        """ All countries as a DataFrame with columns 'A-2' and 'CountryName' """
-        return _countries.get_all()
+from . import countries, database, fighters, game_state, weight_classes
+from .fighters import (
+    MAX_REACH_IN,
+    MAX_WEIGHT_LBS,
+    MIN_REACH_IN,
+    MIN_WEIGHT_LBS,
+    NICKNAME_PLACEMENTS,
+    STANCES,
+    STYLES,
+    NewFighter,
+    age_years_months,
+    format_fighter_name,
+)
+from .weight_classes import MAX_CLASS_LIMIT_LBS, WEIGHT_FLOOR_LBS
 
-    def get_country(self, code):
-        return _countries.get(code)
+__all__ = [
+    "PrizefighterAPI", "NewFighter", "STANCES", "STYLES", "NICKNAME_PLACEMENTS",
+    "MIN_WEIGHT_LBS", "MAX_WEIGHT_LBS", "MIN_REACH_IN", "MAX_REACH_IN",
+    "format_fighter_name", "age_years_months", "WEIGHT_FLOOR_LBS", "MAX_CLASS_LIMIT_LBS",
+]
 
-    def create_country(self, code, name):
-        return _countries.create(code, name)
+logger = logging.getLogger(__name__)
 
-    def update_country(self, code, name):
-        return _countries.update(code, name)
+class PrizefighterAPI:
+    def __init__(self, data_dir: Path = database.DATA_DIR) -> None:
+        self.data_dir = Path(data_dir)
+        self._db_path = self.data_dir / database.DB_FILENAME
+        self._countries_csv = self.data_dir / countries.COUNTRIES_FILE
+        self._flags_dir = self.data_dir / countries.FLAGS_DIR
 
-    def delete_country(self, code):
-        _countries.delete(code)
+        database.initialize(self._db_path)
+        with self._connect() as conn:
+            countries.sync_countries(conn, self._countries_csv)
+            codes = [c["a2"] for c in countries.list_countries(conn)]
 
-    # === Flags ===
-    def get_flag_codes(self):
-        """ Set of country codes that have a flag image """
-        return _flags.list_codes()
+        missing = countries.missing_flags(self._flags_dir, codes)
+        if missing:
+            logger.warning(
+                "%d countries have no flag image in %s: %s",
+                len(missing), self._flags_dir, ", ".join(missing),
+            )
 
-    def get_flag(self, code):
-        """ Flag image as PNG bytes """
-        return _flags.get(code)
+    def _connect(self):
+        return database.connection(self._db_path)
 
-    def create_flag(self, code, png_bytes):
-        _flags.create(code, png_bytes)
+    # --- countries & flags -------------------------------------------------
+    def get_countries(self) -> list[dict]:
+        with self._connect() as conn:
+            return countries.list_countries(conn)
 
-    def update_flag(self, code, png_bytes):
-        _flags.update(code, png_bytes)
+    def get_flag_path(self, code: str) -> Path | None:
+        return countries.flag_path(self._flags_dir, code)
 
-    def delete_flag(self, code):
-        _flags.delete(code)
+    # --- weight classes ----------------------------------------------------
+    def get_weight_classes(self) -> list[dict]:
+        with self._connect() as conn:
+            return weight_classes.list_weight_classes(conn)
 
-    # === Arenas ===
-    def get_arenas(self):
-        """ All arenas as a DataFrame (arena_id, capacity and year are integers) """
-        return _arenas.get_all()
+    def get_weight_class_for(self, weight_lbs: int) -> dict | None:
+        with self._connect() as conn:
+            return weight_classes.class_for_weight(conn, weight_lbs)
 
-    def get_arena(self, arena_id):
-        return _arenas.get(arena_id)
+    def add_weight_class(self, name: str, max_weight_lbs: int | None) -> int:
+        with self._connect() as conn:
+            return weight_classes.add_weight_class(conn, name, max_weight_lbs)
 
-    def create_arena(self, arena_name, country, city, capacity, founded):
-        """ Adds an arena with the next free arena_id and returns it """
-        return _arenas.create(arena_name, country, city, capacity, founded)
+    def update_weight_class(self, weight_class_id: int, name: str, max_weight_lbs: int | None) -> None:
+        with self._connect() as conn:
+            weight_classes.update_weight_class(conn, weight_class_id, name, max_weight_lbs)
 
-    def update_arena(self, arena_id, **changes):
-        # e.g. update_arena(12, capacity=18000, city="Leeds")
-        return _arenas.update(arena_id, **changes)
+    def delete_weight_class(self, weight_class_id: int) -> None:
+        with self._connect() as conn:
+            weight_classes.delete_weight_class(conn, weight_class_id)
 
-    def delete_arena(self, arena_id):
-        _arenas.delete(arena_id)
+    # --- fighters ----------------------------------------------------------
+    def sign_fighter(self, fighter: NewFighter) -> int:
+        """ Sign a fighter as of the current in-game date; returns the FighterID """
+        with self._connect() as conn:
+            signed_on = game_state.get_in_game_date(conn)
+            return fighters.sign_fighter(conn, fighter, signed_on)
+
+    def get_fighter(self, fighter_id: int) -> dict | None:
+        with self._connect() as conn:
+            return fighters.get_fighter(conn, fighter_id)
+
+    def list_fighters(self) -> list[dict]:
+        with self._connect() as conn:
+            return fighters.list_fighters(conn)
+
+    # --- in-game date ------------------------------------------------------
+    def get_in_game_date(self) -> date:
+        with self._connect() as conn:
+            return game_state.get_in_game_date(conn)
+
+    def set_in_game_date(self, new_date: date) -> None:
+        with self._connect() as conn:
+            game_state.set_in_game_date(conn, new_date)

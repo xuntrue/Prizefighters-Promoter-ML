@@ -1,0 +1,26 @@
+from __future__ import annotations
+
+from PySide6.QtWidgets import QMainWindow, QTabWidget
+
+from api.PrizeFighterAPI import PrizefighterAPI
+
+from ui.tabs.add_fighters_tab import AddFightersTab
+from ui.tabs.settings_tab import SettingsTab
+
+class MainWindow(QMainWindow):
+    def __init__(self, api: PrizefighterAPI) -> None:
+        super().__init__()
+        self.setWindowTitle("Prizefighters 2 - Promoter Tracker")
+        self.resize(1050, 680)
+
+        self.tabs = QTabWidget()
+        self.setCentralWidget(self.tabs)
+        self.tabs.addTab(AddFightersTab(api), "Add Fighters")
+        self.tabs.addTab(SettingsTab(api), "Settings")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+    def _on_tab_changed(self, index: int) -> None:
+        """ Let a tab reload shared state (e.g. the in-game date) when it is shown """
+        refresh = getattr(self.tabs.widget(index), "refresh", None)
+        if callable(refresh):
+            refresh()

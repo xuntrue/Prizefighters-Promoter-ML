@@ -1,9 +1,25 @@
-from api.PrizeFighterAPI import PrizeFighterAPI
-from analysis import dataset_overview
+from PySide6.QtWidgets import QApplication, QMessageBox
 
-def main():
-    api = PrizeFighterAPI()
-    dataset_overview.run(api=api, n=10, sample_size=5, bin_years=5, seed=None)
+import logging
+import sys
+
+from api.PrizeFighterAPI import PrizefighterAPI
+from ui.main_window import MainWindow
+
+def run_application() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    app = QApplication(sys.argv)
+
+    try:
+        api = PrizefighterAPI()
+    except Exception as exc:  # e.g. file missing or malformed
+        QMessageBox.critical(None, "Startup error", str(exc))
+        return 1
+
+    window = MainWindow(api)
+    window.show()
+
+    return app.exec()
 
 if __name__ == "__main__":
-    main()
+    sys.exit(run_application())
