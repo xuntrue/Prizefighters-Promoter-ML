@@ -3,9 +3,10 @@ from __future__ import annotations
 from PySide6.QtWidgets import QMainWindow, QTabWidget
 
 from api.PrizeFighterAPI import PrizefighterAPI
-
 from ui.tabs.add_fighters_tab import AddFightersTab
+from ui.tabs.edit_fighters_tab import EditFightersTab
 from ui.tabs.settings_tab import SettingsTab
+
 
 class MainWindow(QMainWindow):
     def __init__(self, api: PrizefighterAPI) -> None:
@@ -16,6 +17,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
         self.tabs.addTab(AddFightersTab(api), "Add Fighters")
+        self.tabs.addTab(EditFightersTab(api), "Edit Fighters")
         self.tabs.addTab(SettingsTab(api), "Settings")
         self.tabs.currentChanged.connect(self._on_tab_changed)
 

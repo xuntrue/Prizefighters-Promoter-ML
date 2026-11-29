@@ -80,12 +80,30 @@ class PrizefighterAPI:
         with self._connect() as conn:
             weight_classes.delete_weight_class(conn, weight_class_id)
 
+    # --- in-game date ------------------------------------------------------
+    def get_in_game_date(self) -> date:
+        with self._connect() as conn:
+            return game_state.get_in_game_date(conn)
+
+    def set_in_game_date(self, new_date: date) -> None:
+        with self._connect() as conn:
+            game_state.set_in_game_date(conn, new_date)
+
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:
-        """Sign a fighter as of the current in-game date; returns the FighterID."""
+        """ Sign a fighter as of the current in-game date; returns the FighterID """
         with self._connect() as conn:
             signed_on = game_state.get_in_game_date(conn)
             return fighters.sign_fighter(conn, fighter, signed_on)
+
+    def update_fighter(self, fighter_id: int, fighter: NewFighter, update_record: bool = False) -> None:
+        """ Overwrite a fighter's editable data; the record is only touched if `update_record` """
+        with self._connect() as conn:
+            fighters.update_fighter(conn, fighter_id, fighter, update_record)
+
+    def search_fighters(self, fighter_id: str = "", first_name: str = "", last_name: str = "") -> list[dict]:
+        with self._connect() as conn:
+            return fighters.search_fighters(conn, fighter_id, first_name, last_name)
 
     def get_fighter(self, fighter_id: int) -> dict | None:
         with self._connect() as conn:
@@ -119,12 +137,3 @@ class PrizefighterAPI:
     def delete_record(self, record_id: int) -> None:
         with self._connect() as conn:
             records.delete_record(conn, record_id)
-
-    # --- in-game date ------------------------------------------------------
-    def get_in_game_date(self) -> date:
-        with self._connect() as conn:
-            return game_state.get_in_game_date(conn)
-
-    def set_in_game_date(self, new_date: date) -> None:
-        with self._connect() as conn:
-            game_state.set_in_game_date(conn, new_date)
