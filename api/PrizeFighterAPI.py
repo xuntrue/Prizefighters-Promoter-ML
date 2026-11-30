@@ -80,15 +80,6 @@ class PrizefighterAPI:
         with self._connect() as conn:
             weight_classes.delete_weight_class(conn, weight_class_id)
 
-    # --- in-game date ------------------------------------------------------
-    def get_in_game_date(self) -> date:
-        with self._connect() as conn:
-            return game_state.get_in_game_date(conn)
-
-    def set_in_game_date(self, new_date: date) -> None:
-        with self._connect() as conn:
-            game_state.set_in_game_date(conn, new_date)
-
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:
         """ Sign a fighter as of the current in-game date; returns the FighterID """
@@ -101,17 +92,29 @@ class PrizefighterAPI:
         with self._connect() as conn:
             fighters.update_fighter(conn, fighter_id, fighter, update_record)
 
-    def search_fighters(self, fighter_id: str = "", first_name: str = "", last_name: str = "") -> list[dict]:
+    def search_fighters(
+        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all" # {"active", "retired", "all"}
+    ) -> list[dict]:
         with self._connect() as conn:
-            return fighters.search_fighters(conn, fighter_id, first_name, last_name)
+            return fighters.search_fighters(conn, fighter_id, first_name, last_name, status)
 
     def get_fighter(self, fighter_id: int) -> dict | None:
         with self._connect() as conn:
             return fighters.get_fighter(conn, fighter_id)
 
-    def list_fighters(self) -> list[dict]:
+    def list_fighters(self, active_only: bool = False) -> list[dict]:
         with self._connect() as conn:
-            return fighters.list_fighters(conn)
+            return fighters.list_fighters(conn, active_only)
+
+    def retire_fighter(self, fighter_id: int) -> None:
+        """ Retire a fighter as of the current in-game date """
+        with self._connect() as conn:
+            retired_on = game_state.get_in_game_date(conn)
+            fighters.retire_fighter(conn, fighter_id, retired_on)
+
+    def reinstate_fighter(self, fighter_id: int) -> None:
+        with self._connect() as conn:
+            fighters.reinstate_fighter(conn, fighter_id)
 
     # --- fighter records ---------------------------------------------------
     def create_record(self, fighter_id: int, record: FighterRecord | None = None) -> int:
@@ -137,3 +140,12 @@ class PrizefighterAPI:
     def delete_record(self, record_id: int) -> None:
         with self._connect() as conn:
             records.delete_record(conn, record_id)
+
+    # --- in-game date ------------------------------------------------------
+    def get_in_game_date(self) -> date:
+        with self._connect() as conn:
+            return game_state.get_in_game_date(conn)
+
+    def set_in_game_date(self, new_date: date) -> None:
+        with self._connect() as conn:
+            game_state.set_in_game_date(conn, new_date)

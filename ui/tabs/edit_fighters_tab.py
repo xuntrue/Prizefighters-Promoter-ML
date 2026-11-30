@@ -1,14 +1,15 @@
 from __future__ import annotations
+from datetime import date
 
 import calendar
 import random
-from datetime import date
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QIntValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -44,6 +45,53 @@ EDIT_RECORD = True
 
 EMPTY = "\u2014"
 RECORD_SPIN_MAX = 999
+
+DATE_FORMAT = "%d %B %Y"
+
+def _normalise_name(text: str) -> str:
+    """ Compare names ignoring case and stray/extra spaces """
+    return " ".join(text.split()).casefold()
+
+class _TypeNameToConfirm(QDialog):
+    """ Pop-up that only lets the user proceed after typing the fighter's full name """
+
+    def __init__(self, parent: QWidget, title: str, message: str, expected_name: str, confirm_label: str) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(420)
+        self._expected = _normalise_name(expected_name)
+
+        layout = QVBoxLayout(self)
+        text = QLabel(message)
+        text.setWordWrap(True)
+        layout.addWidget(text)
+
+        name_label = QLabel(expected_name)
+        name_label.setStyleSheet("font-weight: bold; font-size: 14pt;")
+        name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(name_label, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        layout.addWidget(QLabel("Type the fighter's full name to confirm:"))
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("First name Last name")
+        layout.addWidget(self.name_input)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        self.confirm_button = QPushButton(confirm_label)
+        self.confirm_button.setEnabled(False)
+        self.confirm_button.setAutoDefault(False)
+        cancel_button = QPushButton("Cancel")
+        cancel_button.setDefault(True)  # pressing Enter cancels rather than confirms
+        buttons.addWidget(self.confirm_button)
+        buttons.addWidget(cancel_button)
+        layout.addLayout(buttons)
+
+        self.name_input.textChanged.connect(
+            lambda t: self.confirm_button.setEnabled(_normalise_name(t) == self._expected)
+        )
+        self.confirm_button.clicked.connect(self.accept)
+        cancel_button.clicked.connect(self.reject)
 
 class EditFightersTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -198,6 +246,8 @@ class EditFightersTab(QWidget):
         self.revert_button = QPushButton("Revert changes")
         self.update_button = QPushButton("Update fighter")
         self.update_button.setDefault(True)
+        self.retire_button = QPushButton("Retire fighter")
+        buttons.addWidget(self.retire_button)
         buttons.addStretch()
         buttons.addWidget(self.revert_button)
         buttons.addWidget(self.update_button)
@@ -205,7 +255,7 @@ class EditFightersTab(QWidget):
 
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
-        editor_layout.addWidget(self.status_label)
+        outer.addWidget(self.status_label)  # outside the editor so it is never greyed out
         outer.addStretch()
         return box
 
@@ -224,9 +274,14 @@ class EditFightersTab(QWidget):
         self.random_day_button.clicked.connect(self._random_day)
         self.revert_button.clicked.connect(self._revert)
         self.update_button.clicked.connect(self._update_fighter)
+        self.retire_button.clicked.connect(self._retire_fighter)
 
     def refresh(self) -> None:
-        """Re-run the search (called when this tab is shown, e.g. after signing someone)."""
+        """ Re-run the search (called when this tab is shown, e.g. after signing someone) """
+        if self._current_id is not None:
+            current = self.api.get_fighter(self._current_id)
+            if current is None or not current["is_active"]:
+                self._clear_editor()  # retired or removed while we were away
         self._run_search()
 
     # ------------------------------------------------------------------ #
@@ -234,7 +289,8 @@ class EditFightersTab(QWidget):
     # ------------------------------------------------------------------ #
     def _run_search(self) -> None:
         rows = self.api.search_fighters(
-            self.search_id.text(), self.search_first.text(), self.search_last.text()
+            self.search_id.text(), self.search_first.text(), self.search_last.text(),
+            status="active",  # retired fighters are not editable, so they are not listed
         )
         header = self.table.horizontalHeader()
         section, order = header.sortIndicatorSection(), header.sortIndicatorOrder()
@@ -273,13 +329,25 @@ class EditFightersTab(QWidget):
     def _set_editor_enabled(self, enabled: bool) -> None:
         self.editor.setEnabled(enabled)
 
+    def _clear_editor(self) -> None:
+        """Back to the 'nothing selected' state, without leaving stale data on screen."""
+        self._current_id = None
+        self._loaded = None
+        self.editing_label.setText("Select a fighter from the list.")
+        for line_edit in (self.first_name, self.last_name, self.nickname, self.hometown):
+            line_edit.clear()
+        self.country.setCurrentIndex(-1)
+        self.birth_day.setValue(0)
+        for spin in (self.wins, self.ko_wins, self.losses, self.draws):
+            spin.setValue(0)
+        self._set_editor_enabled(False)
+
     def _load_fighter(self, fighter_id: int) -> None:
         fighter = self.api.get_fighter(fighter_id)
-        if fighter is None:
-            QMessageBox.warning(self, "Fighter not found", f"Fighter #{fighter_id} no longer exists.")
-            self._current_id = self._loaded = None
-            self._set_editor_enabled(False)
-            self.editing_label.setText("Select a fighter from the list.")
+        if fighter is None or not fighter["is_active"]:
+            reason = "no longer exists" if fighter is None else "is retired and can't be edited"
+            QMessageBox.warning(self, "Fighter unavailable", f"Fighter #{fighter_id} {reason}.")
+            self._clear_editor()
             self._run_search()
             return
 
@@ -351,7 +419,7 @@ class EditFightersTab(QWidget):
     # Updating
     # ------------------------------------------------------------------ #
     def _form_fighter(self) -> NewFighter | None:
-        """ Read the form into a NewFighter, or show a pop-up and return None """
+        """Read the form into a NewFighter, or show a pop-up and return None."""
         birthdate = self._birthdate()
         code = self.country.currentData()
         required = [
@@ -393,7 +461,7 @@ class EditFightersTab(QWidget):
         )
 
     def _describe_changes(self, new: NewFighter) -> list[str]:
-        """ Human-readable 'Field: old -> new' lines for everything that differs """
+        """Human-readable 'Field: old -> new' lines for everything that differs."""
         old = self._loaded
         pairs = [
             ("First name", old["first_name"], new.first_name.strip()),
@@ -455,6 +523,35 @@ class EditFightersTab(QWidget):
         self._run_search()               # names may have changed
         self._load_fighter(fighter_id)   # show what is actually stored
         self.status_label.setText(f"Updated fighter #{fighter_id}.")
+
+    def _retire_fighter(self) -> None:
+        if self._current_id is None or self._loaded is None:
+            return
+        fighter_id = self._current_id
+        full_name = f"{self._loaded['first_name']} {self._loaded['last_name']}"  # as saved, no nickname
+        in_game_date = self.api.get_in_game_date().strftime(DATE_FORMAT)
+
+        dialog = _TypeNameToConfirm(
+            self,
+            "Retire fighter?",
+            f"You are about to retire fighter #{fighter_id}. They will be marked as retired as of "
+            f"\n{in_game_date} (the current in-game date) \n and will no longer count as part of your "
+            f"promotion. Any unsaved edits in the form are discarded.",
+            full_name,
+            "Retire fighter",
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        try:
+            self.api.retire_fighter(fighter_id)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot retire fighter", str(exc))
+            return
+
+        self._clear_editor()  # a retired fighter can no longer be edited here
+        self._run_search()
+        self.status_label.setText(f"Retired {full_name} as of {in_game_date}.")
 
     def _confirm(self, title: str, text: str, detail: str) -> bool:
         """ Warning pop-up with explicit Confirm/Cancel buttons (Cancel is the default) """

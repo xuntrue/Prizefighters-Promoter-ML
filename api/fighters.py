@@ -1,10 +1,8 @@
-"""Fighter records: validation, name/age formatting, and database access."""
-
 from __future__ import annotations
-
-import sqlite3
 from dataclasses import dataclass, field
 from datetime import date
+
+import sqlite3
 
 from . import records, weight_classes
 from .records import FighterRecord
@@ -18,7 +16,8 @@ MIN_REACH_IN, MAX_REACH_IN = 63, 75
 
 _SELECT_FIGHTER = """
     SELECT f.*, wc.name AS weight_class, c.name AS country_name,
-           r.record_id, r.wins, r.ko_wins, r.losses, r.draws
+           r.record_id, r.wins, r.ko_wins, r.losses, r.draws,
+           (f.retired_in_game_date IS NULL) AS is_active
     FROM fighters f
     JOIN weight_classes wc ON wc.weight_class_id = f.weight_class_id
     JOIN countries c ON c.a2 = f.country
@@ -40,7 +39,6 @@ class NewFighter:
     nickname: str | None = None
     nickname_placement: str | None = None
     record: FighterRecord = field(default_factory=FighterRecord)
-
 
 def format_fighter_name(
     first: str, last: str, nickname: str | None = None, placement: str | None = None
@@ -109,16 +107,15 @@ def _validate(
         raise ValueError("\n".join(errors))
 
     return {
-        "first_name": first, "last_name": last, "hometown": hometown, "nickname": nickname, "nickname_placement": placement, "country": country,
+        "first_name": first, "last_name": last, "hometown": hometown,
+        "nickname": nickname, "nickname_placement": placement, "country": country,
     }
-
 
 def _weight_class_id_for(conn: sqlite3.Connection, weight_lbs: int) -> int:
     weight_class = weight_classes.class_for_weight(conn, weight_lbs)
     if weight_class is None:
         raise ValueError(f"No weight class covers {weight_lbs} lbs. Define one in Settings.")
     return weight_class["weight_class_id"]
-
 
 def _raise_friendly(exc: sqlite3.IntegrityError, fighter: NewFighter) -> None:
     if "UNIQUE" in str(exc):
@@ -167,42 +164,58 @@ def get_fighter(conn: sqlite3.Connection, fighter_id: int) -> dict | None:
     row = conn.execute(_SELECT_FIGHTER + " WHERE f.fighter_id = ?", (fighter_id,)).fetchone()
     return dict(row) if row else None
 
-def list_fighters(conn: sqlite3.Connection) -> list[dict]:
-    rows = conn.execute(_SELECT_FIGHTER + " ORDER BY f.fighter_id").fetchall()
+def list_fighters(conn: sqlite3.Connection, active_only: bool = False) -> list[dict]:
+    where = " WHERE f.retired_in_game_date IS NULL" if active_only else ""
+    rows = conn.execute(_SELECT_FIGHTER + where + " ORDER BY f.fighter_id").fetchall()
     return [dict(r) for r in rows]
 
 def search_fighters(
-    conn: sqlite3.Connection, fighter_id: str = "", first_name: str = "", last_name: str = ""
+    conn: sqlite3.Connection,
+    fighter_id: str = "",
+    first_name: str = "",
+    last_name: str = "",
+    status: str = "all",
 ) -> list[dict]:
-    """(fighter_id, first_name, last_name) rows matching all non-empty filters.
+    """(fighter_id, first_name, last_name, retired_in_game_date) rows matching all non-empty filters.
 
     The ID filter matches the start of the ID; the name filters match anywhere in the
     name, ignoring case. Filtering is done in Python so non-ASCII names compare correctly.
+    `status` is "active", "retired" or "all".
     """
+    if status not in ("active", "retired", "all"):
+        raise ValueError("status must be 'active', 'retired' or 'all'.")
     id_q = fighter_id.strip()
     first_q = first_name.strip().casefold()
     last_q = last_name.strip().casefold()
     rows = conn.execute(
-        "SELECT fighter_id, first_name, last_name FROM fighters ORDER BY fighter_id"
+        "SELECT fighter_id, first_name, last_name, retired_in_game_date FROM fighters ORDER BY fighter_id"
     ).fetchall()
     return [
         dict(r) for r in rows
         if str(r["fighter_id"]).startswith(id_q)
         and first_q in r["first_name"].casefold()
         and last_q in r["last_name"].casefold()
+        and (status == "all" or (r["retired_in_game_date"] is None) == (status == "active"))
     ]
 
 # --- UPDATE ---
 def update_fighter(
     conn: sqlite3.Connection, fighter_id: int, fighter: NewFighter, update_record: bool = False
 ) -> None:
-    """ Overwrite a fighter's editable data """
+    """ Overwrite a fighter's editable data.
+
+    The signing dates never change. The weight class is only re-derived when the
+    weight changes. The record is only touched when `update_record` is True.
+    """
     current = conn.execute(
-        "SELECT signed_in_game_date, weight_lbs, weight_class_id FROM fighters WHERE fighter_id = ?",
+        "SELECT signed_in_game_date, weight_lbs, weight_class_id, retired_in_game_date "
+        "FROM fighters WHERE fighter_id = ?",
         (fighter_id,),
     ).fetchone()
     if current is None:
         raise ValueError(f"Fighter #{fighter_id} does not exist.")
+    if current["retired_in_game_date"]:
+        raise ValueError(f"Fighter #{fighter_id} is retired, and retired fighters can't be edited.")
 
     signed_on = date.fromisoformat(current["signed_in_game_date"])
     clean = _validate(
@@ -241,5 +254,37 @@ def update_fighter(
             records.update_record(conn, existing["record_id"], fighter.record)
         else:
             records.create_record(conn, fighter_id, fighter.record)
+
+def retire_fighter(conn: sqlite3.Connection, fighter_id: int, retired_on: date) -> None:
+    """ Mark a fighter as retired as of the given in-game date (today's real date is stored too) """
+    row = conn.execute(
+        "SELECT signed_in_game_date, retired_in_game_date FROM fighters WHERE fighter_id = ?",
+        (fighter_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Fighter #{fighter_id} does not exist.")
+    if row["retired_in_game_date"]:
+        raise ValueError(f"Fighter #{fighter_id} is already retired (since {row['retired_in_game_date']}).")
+    signed_on = date.fromisoformat(row["signed_in_game_date"])
+    if retired_on < signed_on:
+        raise ValueError(
+            f"The in-game date ({retired_on.isoformat()}) is earlier than the date this fighter was "
+            f"signed ({signed_on.isoformat()}). Correct the in-game date in Settings first."
+        )
+    conn.execute(
+        "UPDATE fighters SET retired_in_game_date = ?, retired_real_date = ? WHERE fighter_id = ?",
+        (retired_on.isoformat(), date.today().isoformat(), fighter_id),
+    )
+
+
+def reinstate_fighter(conn: sqlite3.Connection, fighter_id: int) -> None:
+    """ Undo a retirement (for corrections or comebacks); the fighter becomes active again """
+    cursor = conn.execute(
+        "UPDATE fighters SET retired_in_game_date = NULL, retired_real_date = NULL "
+        "WHERE fighter_id = ? AND retired_in_game_date IS NOT NULL",
+        (fighter_id,),
+    )
+    if cursor.rowcount == 0:
+        raise ValueError(f"Fighter #{fighter_id} does not exist or is not retired.")
 
 # --- DELETE ---

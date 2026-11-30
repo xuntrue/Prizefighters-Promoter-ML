@@ -10,9 +10,32 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 DB_FILENAME = "prizefighters.db"
 
-# Bump this and add a migration step in initialize() whenever the schema changes
-SCHEMA_VERSION = 2
+# Bump this and add a step to _migrate() whenever the schema changes
+#   1: fighters, countries, weight_classes, game_state
+#   2: + records
+#   3: + fighters.retired_in_game_date / retired_real_date
+SCHEMA_VERSION = 3
 
+# Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
+_RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"  # NULL while the fighter is active
+_RETIRED_REAL_COLUMN = (
+    "retired_real_date TEXT "
+    "CHECK ((retired_in_game_date IS NULL) = (retired_real_date IS NULL))"  # set both or neither
+)
+
+_RECORDS_SQL = """
+CREATE TABLE IF NOT EXISTS records (
+    record_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    fighter_id INTEGER NOT NULL UNIQUE REFERENCES fighters (fighter_id) ON DELETE CASCADE,
+    wins       INTEGER NOT NULL DEFAULT 0 CHECK (wins >= 0),
+    ko_wins    INTEGER NOT NULL DEFAULT 0 CHECK (ko_wins >= 0),
+    losses     INTEGER NOT NULL DEFAULT 0 CHECK (losses >= 0),
+    draws      INTEGER NOT NULL DEFAULT 0 CHECK (draws >= 0),
+    CHECK (ko_wins <= wins)
+)
+"""
+
+# Full, current schema: used only for brand-new databases
 SCHEMA = f"""
 -- One row only (id is pinned to 1): the simulation's own calendar.
 CREATE TABLE IF NOT EXISTS game_state (
@@ -48,20 +71,14 @@ CREATE TABLE IF NOT EXISTS fighters (
     style               TEXT NOT NULL CHECK (style IN ('In Fighter', 'Out Boxer', 'Brawler', 'Boxer Puncher')),
     signed_in_game_date TEXT NOT NULL,              -- game_state.in_game_date at signing
     created_real_date   TEXT NOT NULL,              -- real-life date the row was added
+    {_RETIRED_IN_GAME_COLUMN},
+    {_RETIRED_REAL_COLUMN},
     CHECK ((nickname IS NULL) = (nickname_placement IS NULL)),
     UNIQUE (first_name, last_name, birthdate)
 );
 
 -- One professional record per fighter (UNIQUE makes it one-to-one).
-CREATE TABLE IF NOT EXISTS records (
-    record_id  INTEGER PRIMARY KEY AUTOINCREMENT,
-    fighter_id INTEGER NOT NULL UNIQUE REFERENCES fighters (fighter_id) ON DELETE CASCADE,
-    wins       INTEGER NOT NULL DEFAULT 0 CHECK (wins >= 0),
-    ko_wins    INTEGER NOT NULL DEFAULT 0 CHECK (ko_wins >= 0),
-    losses     INTEGER NOT NULL DEFAULT 0 CHECK (losses >= 0),
-    draws      INTEGER NOT NULL DEFAULT 0 CHECK (draws >= 0),
-    CHECK (ko_wins <= wins)
-);
+{_RECORDS_SQL};
 
 PRAGMA user_version = {SCHEMA_VERSION};
 """
@@ -102,6 +119,19 @@ def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
     finally:
         conn.close()
 
+def _migrate(conn: sqlite3.Connection, version: int) -> None:
+    """Upgrade an existing database, one version step at a time, in one transaction."""
+    conn.execute("BEGIN")  # all steps commit together or not at all
+    if version < 2:
+        conn.execute(_RECORDS_SQL)
+        # Fighters signed before records existed get an all-zero record.
+        conn.execute("INSERT INTO records (fighter_id) SELECT fighter_id FROM fighters")
+    if version < 3:
+        # Existing fighters get NULL in both columns, i.e. they are all active.
+        conn.execute(f"ALTER TABLE fighters ADD COLUMN {_RETIRED_IN_GAME_COLUMN}")
+        conn.execute(f"ALTER TABLE fighters ADD COLUMN {_RETIRED_REAL_COLUMN}")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
 def initialize(db_path: Path) -> None:
     """ Create the .db file, schema and seed rows if they do not exist yet """
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,13 +142,10 @@ def initialize(db_path: Path) -> None:
                 f"{db_path.name} has schema version {version}, newer than this "
                 f"code understands ({SCHEMA_VERSION})."
             )
-        if version < SCHEMA_VERSION:
-            # Every statement is CREATE ... IF NOT EXISTS, so this builds a fresh
-            # database and also upgrades an older one by adding what is missing
-            conn.executescript(SCHEMA)
-            if version == 1:
-                # v1 -> v2: fighters signed before records existed get an all-zero record
-                conn.execute("INSERT INTO records (fighter_id) SELECT fighter_id FROM fighters")
+        if version == 0:
+            conn.executescript(SCHEMA)  # brand-new database
+        elif version < SCHEMA_VERSION:
+            _migrate(conn, version)
 
         if conn.execute("SELECT COUNT(*) FROM weight_classes").fetchone()[0] == 0:
             conn.executemany(
