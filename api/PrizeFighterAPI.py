@@ -17,6 +17,19 @@ from .fighters import (
     age_years_months,
     format_fighter_name,
 )
+from .game_calendar import (
+    GAME_WEEKDAYS,
+    can_request_bout,
+    describe_game_date,
+    game_date_from_parts,
+    game_date_parts,
+    game_day_number,
+    game_dates_in_month,
+    is_bout_day,
+    is_valid_game_date,
+    next_game_date,
+    snap_forward,
+)
 from .records import FighterRecord
 from .weight_classes import MAX_CLASS_LIMIT_LBS, WEIGHT_FLOOR_LBS
 
@@ -25,6 +38,9 @@ __all__ = [
     "MIN_WEIGHT_LBS", "MAX_WEIGHT_LBS", "MIN_REACH_IN", "MAX_REACH_IN",
     "format_fighter_name", "age_years_months", "WEIGHT_FLOOR_LBS", "MAX_CLASS_LIMIT_LBS",
     "FighterRecord",
+    "GAME_WEEKDAYS", "can_request_bout", "describe_game_date", "game_date_from_parts", "game_date_parts",
+    "game_day_number", "game_dates_in_month", "is_bout_day", "is_valid_game_date", "next_game_date",
+    "snap_forward",
 ]
 
 logger = logging.getLogger(__name__)
@@ -93,7 +109,7 @@ class PrizefighterAPI:
             fighters.update_fighter(conn, fighter_id, fighter, update_record)
 
     def search_fighters(
-        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all" # {"active", "retired", "all"}
+        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all" # `status` is "active", "retired" or "all"
     ) -> list[dict]:
         with self._connect() as conn:
             return fighters.search_fighters(conn, fighter_id, first_name, last_name, status)
@@ -141,11 +157,17 @@ class PrizefighterAPI:
         with self._connect() as conn:
             records.delete_record(conn, record_id)
 
-    # --- in-game date ------------------------------------------------------
+ # --- in-game date ------------------------------------------------------
     def get_in_game_date(self) -> date:
         with self._connect() as conn:
             return game_state.get_in_game_date(conn)
 
     def set_in_game_date(self, new_date: date) -> None:
+        """ Only valid in-game dates are accepted (see game_calendar) """
         with self._connect() as conn:
             game_state.set_in_game_date(conn, new_date)
+
+    def advance_in_game_date(self) -> date:
+        """ Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it """
+        with self._connect() as conn:
+            return game_state.advance_in_game_date(conn)

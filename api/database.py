@@ -6,18 +6,20 @@ from typing import Iterator
 
 import sqlite3
 
+from .game_calendar import snap_forward
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 DB_FILENAME = "prizefighters.db"
 
-# Bump this and add a step to _migrate() whenever the schema changes
+# Bump this and add a step to _migrate() whenever the schema changes.
 #   1: fighters, countries, weight_classes, game_state
 #   2: + records
 #   3: + fighters.retired_in_game_date / retired_real_date
 SCHEMA_VERSION = 3
 
-# Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
-_RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"  # NULL while the fighter is active
+# Added to fighters by migration 3. The same text is used when creating a fresh  database, so both paths end up with an identical schema.
+_RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
 _RETIRED_REAL_COLUMN = (
     "retired_real_date TEXT "
     "CHECK ((retired_in_game_date IS NULL) = (retired_real_date IS NULL))"  # set both or neither
@@ -35,7 +37,7 @@ CREATE TABLE IF NOT EXISTS records (
 )
 """
 
-# Full, current schema: used only for brand-new databases
+# Full, current schema: used only for brand-new databases.
 SCHEMA = f"""
 -- One row only (id is pinned to 1): the simulation's own calendar.
 CREATE TABLE IF NOT EXISTS game_state (
@@ -152,8 +154,8 @@ def initialize(db_path: Path) -> None:
                 "INSERT INTO weight_classes (name, max_weight_lbs) VALUES (?, ?)",
                 DEFAULT_WEIGHT_CLASSES,
             )
-        # Placeholder until the user sets the real in-game date in the UI
+        # Placeholder (a valid in-game date near today) until the user sets the real one in Settings.
         conn.execute(
             "INSERT OR IGNORE INTO game_state (id, in_game_date) VALUES (1, ?)",
-            (date.today().isoformat(),),
+            (snap_forward(date.today()).isoformat(),),
         )

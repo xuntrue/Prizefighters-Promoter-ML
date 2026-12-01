@@ -1,14 +1,13 @@
-"""Settings tab: the in-game date and the weight class definitions."""
-
 from __future__ import annotations
-
 from datetime import date
 
-from PySide6.QtCore import QDate, Qt
+import calendar
+
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
-    QDateEdit,
+    QComboBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -24,9 +23,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from api.PrizeFighterAPI import MAX_CLASS_LIMIT_LBS, WEIGHT_FLOOR_LBS, PrizefighterAPI
+from api.PrizeFighterAPI import (
+    GAME_WEEKDAYS,
+    MAX_CLASS_LIMIT_LBS,
+    WEIGHT_FLOOR_LBS,
+    PrizefighterAPI,
+    describe_game_date,
+    game_date_from_parts,
+    game_date_parts,
+    is_valid_game_date,
+    snap_forward,
+)
 
-DATE_FORMAT = "%d %B %Y"
+DATE_FORMAT = "%A %d %B %Y"
 
 class SettingsTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -47,30 +56,75 @@ class SettingsTab(QWidget):
     # ------------------------------------------------------------------ #
     def _build_date_section(self) -> QGroupBox:
         box = QGroupBox("In-game date")
-        layout = QHBoxLayout(box)
+        layout = QVBoxLayout(box)
 
         self.current_date_label = QLabel()
-        self.date_edit = QDateEdit()
-        self.date_edit.setCalendarPopup(True)
-        self.date_edit.setDisplayFormat("d MMMM yyyy")
-        self.update_date_button = QPushButton("Update game date")
-        self.update_date_button.clicked.connect(self.update_game_date)
-
+        self.current_date_label.setWordWrap(True)
         layout.addWidget(self.current_date_label)
-        layout.addStretch()
-        layout.addWidget(QLabel("New date:"))
-        layout.addWidget(self.date_edit)
-        layout.addWidget(self.update_date_button)
+
+        # The game only has Mondays, Fridays and Saturdays of weeks 1-4 of each month,
+        # so the new date is chosen by those parts instead of a free calendar.
+        picker = QHBoxLayout()
+        self.date_year = QSpinBox()
+        self.date_year.setRange(1900, 2100)
+        self.date_month = QComboBox()
+        self.date_month.addItems(list(calendar.month_name)[1:])
+        self.date_week = QComboBox()
+        self.date_week.addItems([f"Week {n}" for n in range(1, 5)])
+        self.date_weekday = QComboBox()
+        self.date_weekday.addItems(list(GAME_WEEKDAYS))
+        self.update_date_button = QPushButton("Update game date")
+        picker.addWidget(QLabel("New date:"))
+        for w in (self.date_year, self.date_month, self.date_week, self.date_weekday):
+            picker.addWidget(w)
+        picker.addStretch()
+        picker.addWidget(self.update_date_button)
+        layout.addLayout(picker)
+
+        self.date_preview_label = QLabel()
+        layout.addWidget(self.date_preview_label)
+
+        self.date_year.valueChanged.connect(self._update_date_preview)
+        for combo in (self.date_month, self.date_week, self.date_weekday):
+            combo.currentIndexChanged.connect(self._update_date_preview)
+        self.update_date_button.clicked.connect(self.update_game_date)
         return box
 
+    def _chosen_date(self) -> date:
+        return game_date_from_parts(
+            self.date_year.value(),
+            self.date_month.currentIndex() + 1,
+            self.date_week.currentIndex() + 1,
+            GAME_WEEKDAYS[self.date_weekday.currentText()],
+        )
+
+    def _update_date_preview(self) -> None:
+        chosen = self._chosen_date()
+        self.date_preview_label.setText(f"Real date: {chosen.strftime(DATE_FORMAT)}")
+
     def _load_date(self) -> None:
-        d = self.api.get_in_game_date()
-        self.current_date_label.setText(f"Current in-game date: {d.strftime(DATE_FORMAT)}")
-        self.date_edit.setDate(QDate(d.year, d.month, d.day))
+        current = self.api.get_in_game_date()
+        if is_valid_game_date(current):
+            text = f"Current in-game date: {current.strftime(DATE_FORMAT)} \u2014 {describe_game_date(current)}"
+            target = current
+        else:
+            target = snap_forward(current)
+            text = (
+                f"Current in-game date: {current.strftime(DATE_FORMAT)} \u2014 this is not a valid "
+                f"in-game date (only Mondays, Fridays and Saturdays of weeks 1-4 exist). "
+                f"Pick a valid one and update."
+            )
+        self.current_date_label.setText(text)
+
+        year, month, week, weekday = game_date_parts(target)
+        self.date_year.setValue(year)
+        self.date_month.setCurrentIndex(month - 1)
+        self.date_week.setCurrentIndex(week - 1)
+        self.date_weekday.setCurrentIndex(list(GAME_WEEKDAYS.values()).index(weekday))
+        self._update_date_preview()
 
     def update_game_date(self) -> None:
-        qd = self.date_edit.date()
-        new_date = date(qd.year(), qd.month(), qd.day())
+        new_date = self._chosen_date()
         old_date = self.api.get_in_game_date()
 
         if new_date == old_date:
@@ -94,7 +148,10 @@ class SettingsTab(QWidget):
             detail,
         )
         if confirmed:
-            self.api.set_in_game_date(new_date)
+            try:
+                self.api.set_in_game_date(new_date)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Cannot change in-game date", str(exc))
         self._load_date()  # on cancel this also resets the picker to the saved date
 
     # ------------------------------------------------------------------ #
@@ -255,7 +312,7 @@ class SettingsTab(QWidget):
     # Shared
     # ------------------------------------------------------------------ #
     def _confirm(self, title: str, text: str, detail: str, confirm_label: str = "Confirm") -> bool:
-        """Warning pop-up with explicit Confirm/Cancel buttons (Cancel is the default)."""
+        """ Warning pop-up with explicit Confirm/Cancel buttons (Cancel is the default) """
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(title)
@@ -268,6 +325,6 @@ class SettingsTab(QWidget):
         return box.clickedButton() == confirm
 
     def refresh(self) -> None:
-        """Reload from the database (called when this tab is shown)."""
+        """ Reload from the database (called when this tab is shown) """
         self._load_date()
         self._reload_table()

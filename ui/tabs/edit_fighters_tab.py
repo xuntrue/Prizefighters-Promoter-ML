@@ -40,8 +40,7 @@ from api.PrizeFighterAPI import (
     format_fighter_name,
 )
 
-# Set to False to hide the record fields and make this tab leave records untouched.
-EDIT_RECORD = True
+EDIT_RECORD = False # Set to False to hide the record fields and make this tab leave records untouched
 
 EMPTY = "\u2014"
 RECORD_SPIN_MAX = 999
