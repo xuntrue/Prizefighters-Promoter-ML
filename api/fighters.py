@@ -1,19 +1,18 @@
-"""Fighter records: validation, name/age formatting, and database access."""
-
 from __future__ import annotations
-
-import sqlite3
 from dataclasses import dataclass, field
 from datetime import date
 
-from . import champions, records, weight_classes
+import sqlite3
+
+from . import career_statistics, champions, records, weight_classes
+from .career_statistics import CareerStatistics
 from .records import FighterRecord
 
 STANCES = ("Orthodox", "Southpaw")
 STYLES = ("In Fighter", "Out Boxer", "Brawler", "Boxer Puncher")
 NICKNAME_PLACEMENTS = ("Prefix", "Middle", "Suffix")
 
-MIN_WEIGHT_LBS, MAX_WEIGHT_LBS = weight_classes.WEIGHT_FLOOR_LBS, 300
+MIN_WEIGHT_LBS, MAX_WEIGHT_LBS = weight_classes.WEIGHT_FLOOR_LBS, 400
 MIN_REACH_IN, MAX_REACH_IN = 63, 75
 
 _SELECT_FIGHTER = """
@@ -29,6 +28,7 @@ _SELECT_FIGHTER = """
 @dataclass(frozen=True)
 class NewFighter:
     """ The editable data of a fighter (used both for signing and for editing) """
+
     first_name: str
     last_name: str
     hometown: str
@@ -130,7 +130,10 @@ def _raise_friendly(exc: sqlite3.IntegrityError, fighter: NewFighter) -> None:
 
 # --- CREATE ---
 def sign_fighter(conn: sqlite3.Connection, fighter: NewFighter, signed_on: date) -> int:
-    """ Validate and insert a new fighter and their record; returns the new FighterID """
+    """
+    Validate and insert a new fighter, their record and an all-zero career statistics row
+    Returns the new FighterID. Everything is saved in one transaction.
+    """
     clean = _validate(
         conn, fighter,
         born_before=signed_on,
@@ -160,6 +163,7 @@ def sign_fighter(conn: sqlite3.Connection, fighter: NewFighter, signed_on: date)
         _raise_friendly(exc, fighter)
     fighter_id = cursor.lastrowid
     records.create_record(conn, fighter_id, fighter.record)  # same transaction as the fighter
+    career_statistics.add_career_statistics(conn, fighter_id, CareerStatistics(), signed_on)  # all zeros
     return fighter_id
 
 # --- READ ---
@@ -206,7 +210,7 @@ def search_fighters(
 def update_fighter(
     conn: sqlite3.Connection, fighter_id: int, fighter: NewFighter, update_record: bool = False
 ) -> None:
-    """ Overwrite a fighter's editable data.
+    """Overwrite a fighter's editable data.
 
     The signing dates never change. The weight class is only re-derived when the
     weight changes. The record is only touched when `update_record` is True.
@@ -260,7 +264,7 @@ def update_fighter(
             records.create_record(conn, fighter_id, fighter.record)
 
 def retire_fighter(conn: sqlite3.Connection, fighter_id: int, retired_on: date) -> None:
-    """ Mark a fighter as retired as of the given in-game date (today's real date is stored too) """
+    """Mark a fighter as retired as of the given in-game date (today's real date is stored too)."""
     row = conn.execute(
         "SELECT signed_in_game_date, retired_in_game_date FROM fighters WHERE fighter_id = ?",
         (fighter_id,),
@@ -289,9 +293,8 @@ def retire_fighter(conn: sqlite3.Connection, fighter_id: int, retired_on: date) 
     )
     champions.vacate_belts_held_by(conn, fighter_id)  # a retired champion leaves the belt vacant
 
-
 def reinstate_fighter(conn: sqlite3.Connection, fighter_id: int) -> None:
-    """ Undo a retirement (for corrections or comebacks); the fighter becomes active again """
+    """Undo a retirement (for corrections or comebacks); the fighter becomes active again."""
     cursor = conn.execute(
         "UPDATE fighters SET retired_in_game_date = NULL, retired_real_date = NULL "
         "WHERE fighter_id = ? AND retired_in_game_date IS NOT NULL",

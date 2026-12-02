@@ -1,13 +1,12 @@
-"""SQLite connection handling, schema creation, migrations and seed data."""
-
 from __future__ import annotations
-
-import sqlite3
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Iterator
 
+import sqlite3
+
+from .career_statistics import CAREER_STAT_FIELDS
 from .game_calendar import snap_forward
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -19,10 +18,12 @@ DB_FILENAME = "prizefighters.db"
 #   2: + records
 #   3: + fighters.retired_in_game_date / retired_real_date
 #   4: + champion, bouts
-SCHEMA_VERSION = 4
+#   5: + career_statistics
+#   6: career_statistics gains CHECK (punches_landed <= punches_thrown)
+SCHEMA_VERSION = 6
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
-_RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"   # NULL while the fighter is active
+_RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
 _RETIRED_REAL_COLUMN = (
     "retired_real_date TEXT "
     "CHECK ((retired_in_game_date IS NULL) = (retired_real_date IS NULL))"  # set both or neither
@@ -73,7 +74,27 @@ _BOUTS_INDEXES = (
 )
 _BOUTS_INDEXES_SQL = ";\n".join(_BOUTS_INDEXES)
 
-# Full, current schema: used only for brand-new databases.
+# Append-only history: a new row (full snapshot) each time any career number changes
+# The statistic columns come from CAREER_STAT_FIELDS, so there is one list to maintain
+_CAREER_STAT_COLUMNS = ",\n".join(
+    f"    {name} INTEGER NOT NULL DEFAULT 0 CHECK ({name} >= 0)" for name in CAREER_STAT_FIELDS
+)
+_CAREER_STATS_SQL = f"""
+CREATE TABLE IF NOT EXISTS career_statistics (
+    career_stat_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    fighter_id            INTEGER NOT NULL REFERENCES fighters (fighter_id) ON DELETE CASCADE,
+{_CAREER_STAT_COLUMNS},
+    recorded_in_game_date TEXT NOT NULL,                 -- in-game date this snapshot was added
+    recorded_real_date    TEXT NOT NULL,                 -- real-life date this snapshot was added
+    CHECK (punches_landed <= punches_thrown)
+)
+"""
+_CAREER_STATS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_career_statistics_fighter "
+    "ON career_statistics (fighter_id, career_stat_id)"
+)
+
+# Full, current schema: used only for brand-new databases
 SCHEMA = f"""
 -- One row only (id is pinned to 1): the simulation's own calendar.
 CREATE TABLE IF NOT EXISTS game_state (
@@ -124,6 +145,10 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_BOUTS_INDEXES_SQL};
 
+{_CAREER_STATS_SQL};
+
+{_CAREER_STATS_INDEX};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -150,7 +175,7 @@ DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
 
 @contextmanager
 def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
-    """Open a connection; commit on success, roll back on error, always close."""
+    """ Open a connection; commit on success, roll back on error, always close """
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")  # off by default in SQLite
@@ -163,8 +188,26 @@ def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
     finally:
         conn.close()
 
+def _add_punches_check(conn: sqlite3.Connection) -> None:
+    """ SQLite can't add a table-level CHECK in place, so rebuild career_statistics with it """
+    bad = conn.execute(
+        "SELECT COUNT(*) FROM career_statistics WHERE punches_landed > punches_thrown"
+    ).fetchone()[0]
+    if bad:
+        raise RuntimeError(
+            f"{bad} career_statistics row(s) have punches_landed > punches_thrown. "
+            "Correct them before this upgrade can add the rule."
+        )
+    columns = ", ".join(("career_stat_id", "fighter_id", *CAREER_STAT_FIELDS,
+                         "recorded_in_game_date", "recorded_real_date"))
+    conn.execute("ALTER TABLE career_statistics RENAME TO career_statistics_old")
+    conn.execute(_CAREER_STATS_SQL)
+    conn.execute(f"INSERT INTO career_statistics ({columns}) SELECT {columns} FROM career_statistics_old")
+    conn.execute("DROP TABLE career_statistics_old")  # also drops its index
+    conn.execute(_CAREER_STATS_INDEX)
+
 def _migrate(conn: sqlite3.Connection, version: int) -> None:
-    """ Upgrade an existing database, one version step at a time, in one transaction """
+    """Upgrade an existing database, one version step at a time, in one transaction."""
     conn.execute("BEGIN")  # all steps commit together or not at all
     if version < 2:
         conn.execute(_RECORDS_SQL)
@@ -179,7 +222,24 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         conn.execute(_BOUTS_SQL)
         for statement in _BOUTS_INDEXES:
             conn.execute(statement)
+    if version < 5:
+        # Deliberately no backfill: fighters signed before this table existed have no rows
+        # Get their first snapshot the first time their statistics are recorded
+        conn.execute(_CAREER_STATS_SQL)
+        conn.execute(_CAREER_STATS_INDEX)
+    if version == 5:
+        _add_punches_check(conn)  # (older versions just created the table with the rule above)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+def _check_career_columns(conn: sqlite3.Connection) -> None:
+    """ Fail loudly if CAREER_STAT_FIELDS gained a field that the table does not have yet """
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(career_statistics)")}
+    missing = [name for name in CAREER_STAT_FIELDS if name not in existing]
+    if missing:
+        raise RuntimeError(
+            f"career_statistics is missing column(s) {', '.join(missing)}. "
+            "A new statistic needs a migration step in api/database.py."
+        )
 
 def initialize(db_path: Path) -> None:
     """ Create the .db file, schema and seed rows if they do not exist yet """
@@ -196,14 +256,16 @@ def initialize(db_path: Path) -> None:
         elif version < SCHEMA_VERSION:
             _migrate(conn, version)
 
+        _check_career_columns(conn)
+
         if conn.execute("SELECT COUNT(*) FROM weight_classes").fetchone()[0] == 0:
             conn.executemany(
                 "INSERT INTO weight_classes (name, max_weight_lbs) VALUES (?, ?)",
                 DEFAULT_WEIGHT_CLASSES,
             )
-        # Every weight class has a belt; new ones start vacant (also repairs any that are missing)
+        # Every weight class has a belt; new ones start vacant (also repairs any that are missing).
         conn.execute("INSERT OR IGNORE INTO champion (weight_class_id) SELECT weight_class_id FROM weight_classes")
-        # Placeholder (a valid in-game date near today) until the user sets the real one in Settings
+        # Placeholder (a valid in-game date near today) until the user sets the real one in Settings.
         conn.execute(
             "INSERT OR IGNORE INTO game_state (id, in_game_date) VALUES (1, ?)",
             (snap_forward(date.today()).isoformat(),),
