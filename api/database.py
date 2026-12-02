@@ -1,10 +1,12 @@
+"""SQLite connection handling, schema creation, migrations and seed data."""
+
 from __future__ import annotations
+
+import sqlite3
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Iterator
-
-import sqlite3
 
 from .game_calendar import snap_forward
 
@@ -16,10 +18,11 @@ DB_FILENAME = "prizefighters.db"
 #   1: fighters, countries, weight_classes, game_state
 #   2: + records
 #   3: + fighters.retired_in_game_date / retired_real_date
-SCHEMA_VERSION = 3
+#   4: + champion, bouts
+SCHEMA_VERSION = 4
 
-# Added to fighters by migration 3. The same text is used when creating a fresh  database, so both paths end up with an identical schema.
-_RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
+# Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
+_RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"   # NULL while the fighter is active
 _RETIRED_REAL_COLUMN = (
     "retired_real_date TEXT "
     "CHECK ((retired_in_game_date IS NULL) = (retired_real_date IS NULL))"  # set both or neither
@@ -36,6 +39,39 @@ CREATE TABLE IF NOT EXISTS records (
     CHECK (ko_wins <= wins)
 )
 """
+
+# One belt per weight class; fighter_id NULL means vacant.
+_CHAMPION_SQL = """
+CREATE TABLE IF NOT EXISTS champion (
+    weight_class_id INTEGER PRIMARY KEY REFERENCES weight_classes (weight_class_id) ON DELETE CASCADE,
+    fighter_id      INTEGER REFERENCES fighters (fighter_id)     -- NULL = the belt is vacant
+)
+"""
+
+# Stages: scheduled -> evented -> meta -> completed. Later stages will add their own data.
+_BOUTS_SQL = """
+CREATE TABLE IF NOT EXISTS bouts (
+    bout_id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    status                 TEXT NOT NULL DEFAULT 'scheduled'
+                           CHECK (status IN ('scheduled', 'evented', 'meta', 'completed')),
+    weight_class_id        INTEGER NOT NULL REFERENCES weight_classes (weight_class_id),
+    red_fighter_id         INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    blue_fighter_id        INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    bout_date              TEXT NOT NULL,               -- in-game date (a Saturday), ISO 8601
+    scheduled_rounds       INTEGER NOT NULL CHECK (scheduled_rounds IN (3, 4, 6, 8, 10, 12)),
+    is_championship        INTEGER NOT NULL DEFAULT 0 CHECK (is_championship IN (0, 1)),
+    scheduled_in_game_date TEXT NOT NULL,               -- in-game date the bout was scheduled on
+    scheduled_real_date    TEXT NOT NULL,               -- real-life date the row was added
+    CHECK (red_fighter_id <> blue_fighter_id),
+    CHECK (is_championship = 0 OR scheduled_rounds = 12)
+)
+"""
+_BOUTS_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_bouts_date ON bouts (bout_date)",
+    "CREATE INDEX IF NOT EXISTS idx_bouts_red ON bouts (red_fighter_id)",
+    "CREATE INDEX IF NOT EXISTS idx_bouts_blue ON bouts (blue_fighter_id)",
+)
+_BOUTS_INDEXES_SQL = ";\n".join(_BOUTS_INDEXES)
 
 # Full, current schema: used only for brand-new databases.
 SCHEMA = f"""
@@ -82,10 +118,16 @@ CREATE TABLE IF NOT EXISTS fighters (
 -- One professional record per fighter (UNIQUE makes it one-to-one).
 {_RECORDS_SQL};
 
+{_CHAMPION_SQL};
+
+{_BOUTS_SQL};
+
+{_BOUTS_INDEXES_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
-# Standard professional divisions. Edit to match the game's own list.
+# Standard professional divisions. Edit to match the game's own list
 DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
     ("Minimumweight", 105),
     ("Light Flyweight", 108),
@@ -108,7 +150,7 @@ DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
 
 @contextmanager
 def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
-    """ Open a connection; commit on success, roll back on error, always close """
+    """Open a connection; commit on success, roll back on error, always close."""
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")  # off by default in SQLite
@@ -122,7 +164,7 @@ def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 def _migrate(conn: sqlite3.Connection, version: int) -> None:
-    """Upgrade an existing database, one version step at a time, in one transaction."""
+    """ Upgrade an existing database, one version step at a time, in one transaction """
     conn.execute("BEGIN")  # all steps commit together or not at all
     if version < 2:
         conn.execute(_RECORDS_SQL)
@@ -132,6 +174,11 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         # Existing fighters get NULL in both columns, i.e. they are all active.
         conn.execute(f"ALTER TABLE fighters ADD COLUMN {_RETIRED_IN_GAME_COLUMN}")
         conn.execute(f"ALTER TABLE fighters ADD COLUMN {_RETIRED_REAL_COLUMN}")
+    if version < 4:
+        conn.execute(_CHAMPION_SQL)
+        conn.execute(_BOUTS_SQL)
+        for statement in _BOUTS_INDEXES:
+            conn.execute(statement)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 def initialize(db_path: Path) -> None:
@@ -154,7 +201,9 @@ def initialize(db_path: Path) -> None:
                 "INSERT INTO weight_classes (name, max_weight_lbs) VALUES (?, ?)",
                 DEFAULT_WEIGHT_CLASSES,
             )
-        # Placeholder (a valid in-game date near today) until the user sets the real one in Settings.
+        # Every weight class has a belt; new ones start vacant (also repairs any that are missing)
+        conn.execute("INSERT OR IGNORE INTO champion (weight_class_id) SELECT weight_class_id FROM weight_classes")
+        # Placeholder (a valid in-game date near today) until the user sets the real one in Settings
         conn.execute(
             "INSERT OR IGNORE INTO game_state (id, in_game_date) VALUES (1, ?)",
             (snap_forward(date.today()).isoformat(),),

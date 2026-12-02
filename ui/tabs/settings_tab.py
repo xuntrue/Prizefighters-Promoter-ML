@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -34,8 +35,10 @@ from api.PrizeFighterAPI import (
     is_valid_game_date,
     snap_forward,
 )
+from ui.dialogs import TypeToConfirmDialog
 
 DATE_FORMAT = "%A %d %B %Y"
+
 
 class SettingsTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -267,7 +270,7 @@ class SettingsTab(QWidget):
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot add weight class", str(exc))
             return
-        self._after_change(f"Added '{name.strip()}'.")
+        self._after_change(f"Added '{name.strip()}'. Its championship starts vacant.")
 
     def _save_weight_class(self) -> None:
         if self._selected_id is None:
@@ -293,13 +296,27 @@ class SettingsTab(QWidget):
     def _delete_weight_class(self) -> None:
         if self._selected_id is None:
             return
-        name = self._rows[self._selected_id]["name"]
-        if not self._confirm(
+        weight_class_id = self._selected_id
+        name = self._rows[weight_class_id]["name"]
+        champion = self.api.get_champion(weight_class_id)
+        if champion and champion["fighter_id"] is not None:
+            belt_note = (
+                f"The {name} championship will be relinquished: {champion['fighter_name']} "
+                f"will no longer hold the belt."
+            )
+        else:
+            belt_note = f"Its (vacant) championship will be removed with it."
+        dialog = TypeToConfirmDialog(
+            self,
             "Delete weight class?",
-            f"Delete '{name}'?",
-            "This cannot be undone. The minimum weight of the next class up will be recalculated.",
-            confirm_label="Delete",
-        ):
+            f"You are about to delete the weight class '{name}'. {belt_note} The minimum weight of "
+            f"the next class up will be recalculated. This cannot be undone.",
+            name,
+            "Type the weight class name to confirm:",
+            "Delete weight class",
+            name,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
             self.api.delete_weight_class(self._selected_id)

@@ -1,10 +1,12 @@
+"""Fighter records: validation, name/age formatting, and database access."""
+
 from __future__ import annotations
+
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import date
 
-import sqlite3
-
-from . import records, weight_classes
+from . import champions, records, weight_classes
 from .records import FighterRecord
 
 STANCES = ("Orthodox", "Southpaw")
@@ -40,6 +42,7 @@ class NewFighter:
     nickname_placement: str | None = None
     record: FighterRecord = field(default_factory=FighterRecord)
 
+
 def format_fighter_name(
     first: str, last: str, nickname: str | None = None, placement: str | None = None
 ) -> str:
@@ -58,7 +61,7 @@ def format_fighter_name(
     return " ".join(p for p in parts if p)
 
 def age_years_months(birth: date, on: date) -> tuple[int, int]:
-    """ Completed (years, months) between `birth` and `on` """
+    """Completed (years, months) between `birth` and `on`."""
     months = (on.year - birth.year) * 12 + (on.month - birth.month)
     if on.day < birth.day:
         months -= 1
@@ -163,6 +166,7 @@ def sign_fighter(conn: sqlite3.Connection, fighter: NewFighter, signed_on: date)
 def get_fighter(conn: sqlite3.Connection, fighter_id: int) -> dict | None:
     row = conn.execute(_SELECT_FIGHTER + " WHERE f.fighter_id = ?", (fighter_id,)).fetchone()
     return dict(row) if row else None
+
 
 def list_fighters(conn: sqlite3.Connection, active_only: bool = False) -> list[dict]:
     where = " WHERE f.retired_in_game_date IS NULL" if active_only else ""
@@ -271,10 +275,19 @@ def retire_fighter(conn: sqlite3.Connection, fighter_id: int, retired_on: date) 
             f"The in-game date ({retired_on.isoformat()}) is earlier than the date this fighter was "
             f"signed ({signed_on.isoformat()}). Correct the in-game date in Settings first."
         )
+    pending = conn.execute(
+        "SELECT COUNT(*) FROM bouts WHERE status <> 'completed' AND (red_fighter_id = ? OR blue_fighter_id = ?)",
+        (fighter_id, fighter_id),
+    ).fetchone()[0]
+    if pending:
+        raise ValueError(
+            f"Fighter #{fighter_id} has {pending} upcoming bout(s). Cancel them before retiring this fighter."
+        )
     conn.execute(
         "UPDATE fighters SET retired_in_game_date = ?, retired_real_date = ? WHERE fighter_id = ?",
         (retired_on.isoformat(), date.today().isoformat(), fighter_id),
     )
+    champions.vacate_belts_held_by(conn, fighter_id)  # a retired champion leaves the belt vacant
 
 
 def reinstate_fighter(conn: sqlite3.Connection, fighter_id: int) -> None:

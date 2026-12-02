@@ -1,10 +1,12 @@
+"""The single entry point the UI talks to. The UI never touches sqlite3 directly."""
+
 from __future__ import annotations
+
+import logging
 from datetime import date
 from pathlib import Path
 
-import logging
-
-from . import countries, database, fighters, game_state, records, weight_classes
+from . import bouts, champions, countries, database, fighters, game_calendar, game_state, records, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -17,6 +19,7 @@ from .fighters import (
     age_years_months,
     format_fighter_name,
 )
+from .bouts import CHAMPIONSHIP_ROUNDS, ROUND_OPTIONS, NewBout
 from .game_calendar import (
     GAME_WEEKDAYS,
     can_request_bout,
@@ -40,10 +43,11 @@ __all__ = [
     "FighterRecord",
     "GAME_WEEKDAYS", "can_request_bout", "describe_game_date", "game_date_from_parts", "game_date_parts",
     "game_day_number", "game_dates_in_month", "is_bout_day", "is_valid_game_date", "next_game_date",
-    "snap_forward",
+    "snap_forward", "NewBout", "ROUND_OPTIONS", "CHAMPIONSHIP_ROUNDS",
 ]
 
 logger = logging.getLogger(__name__)
+
 
 class PrizefighterAPI:
     def __init__(self, data_dir: Path = database.DATA_DIR) -> None:
@@ -67,35 +71,6 @@ class PrizefighterAPI:
     def _connect(self):
         return database.connection(self._db_path)
 
-    # --- countries & flags -------------------------------------------------
-    def get_countries(self) -> list[dict]:
-        with self._connect() as conn:
-            return countries.list_countries(conn)
-
-    def get_flag_path(self, code: str) -> Path | None:
-        return countries.flag_path(self._flags_dir, code)
-
-    # --- weight classes ----------------------------------------------------
-    def get_weight_classes(self) -> list[dict]:
-        with self._connect() as conn:
-            return weight_classes.list_weight_classes(conn)
-
-    def get_weight_class_for(self, weight_lbs: int) -> dict | None:
-        with self._connect() as conn:
-            return weight_classes.class_for_weight(conn, weight_lbs)
-
-    def add_weight_class(self, name: str, max_weight_lbs: int | None) -> int:
-        with self._connect() as conn:
-            return weight_classes.add_weight_class(conn, name, max_weight_lbs)
-
-    def update_weight_class(self, weight_class_id: int, name: str, max_weight_lbs: int | None) -> None:
-        with self._connect() as conn:
-            weight_classes.update_weight_class(conn, weight_class_id, name, max_weight_lbs)
-
-    def delete_weight_class(self, weight_class_id: int) -> None:
-        with self._connect() as conn:
-            weight_classes.delete_weight_class(conn, weight_class_id)
-
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:
         """ Sign a fighter as of the current in-game date; returns the FighterID """
@@ -109,8 +84,9 @@ class PrizefighterAPI:
             fighters.update_fighter(conn, fighter_id, fighter, update_record)
 
     def search_fighters(
-        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all" # `status` is "active", "retired" or "all"
+        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all"
     ) -> list[dict]:
+        """ `status` is "active", "retired" or "all" """
         with self._connect() as conn:
             return fighters.search_fighters(conn, fighter_id, first_name, last_name, status)
 
@@ -157,7 +133,86 @@ class PrizefighterAPI:
         with self._connect() as conn:
             records.delete_record(conn, record_id)
 
- # --- in-game date ------------------------------------------------------
+    # --- weight classes ----------------------------------------------------
+    def get_weight_classes(self) -> list[dict]:
+        with self._connect() as conn:
+            return weight_classes.list_weight_classes(conn)
+
+    def get_weight_class_for(self, weight_lbs: int) -> dict | None:
+        with self._connect() as conn:
+            return weight_classes.class_for_weight(conn, weight_lbs)
+
+    def add_weight_class(self, name: str, max_weight_lbs: int | None) -> int:
+        with self._connect() as conn:
+            return weight_classes.add_weight_class(conn, name, max_weight_lbs)
+
+    def update_weight_class(self, weight_class_id: int, name: str, max_weight_lbs: int | None) -> None:
+        with self._connect() as conn:
+            weight_classes.update_weight_class(conn, weight_class_id, name, max_weight_lbs)
+
+    def delete_weight_class(self, weight_class_id: int) -> None:
+        with self._connect() as conn:
+            weight_classes.delete_weight_class(conn, weight_class_id)
+
+    # --- championships -----------------------------------------------------
+    def get_champions(self) -> list[dict]:
+        with self._connect() as conn:
+            return champions.list_champions(conn)
+
+    def get_champion(self, weight_class_id: int) -> dict | None:
+        with self._connect() as conn:
+            return champions.get_champion(conn, weight_class_id)
+
+    def get_belts_held(self, fighter_id: int) -> list[dict]:
+        with self._connect() as conn:
+            return champions.get_belts_held(conn, fighter_id)
+
+    def set_champion(self, weight_class_id: int, fighter_id: int | None) -> None:
+        """ Crown a fighter (or None = vacant). Used when recording title-fight results """
+        with self._connect() as conn:
+            champions.set_champion(conn, weight_class_id, fighter_id)
+
+    # --- bouts -------------------------------------------------------------
+    def get_scheduling_status(self) -> tuple[bool, str]:
+        """ (open?, message): bouts can only be scheduled on a Monday or Friday """
+        with self._connect() as conn:
+            return bouts.scheduling_status(game_state.get_in_game_date(conn))
+
+    def get_upcoming_bout_days(self, count: int) -> list[date]:
+        """ The next `count` bout Saturdays after the current in-game date """
+        with self._connect() as conn:
+            return game_calendar.upcoming_bout_days(game_state.get_in_game_date(conn), count)
+
+    def get_eligible_fighters(self, weight_class_id: int) -> list[dict]:
+        with self._connect() as conn:
+            return bouts.eligible_fighters(conn, weight_class_id)
+
+    def get_championship_status(self, weight_class_id: int, red_id: int | None, blue_id: int | None) -> dict:
+        with self._connect() as conn:
+            return bouts.championship_status(conn, weight_class_id, red_id, blue_id)
+
+    def schedule_bout(self, bout: NewBout) -> int:
+        """ Schedule a bout as of the current in-game date; returns the bout_id """
+        with self._connect() as conn:
+            return bouts.schedule_bout(conn, bout, game_state.get_in_game_date(conn))
+
+    def get_pending_bouts(self) -> list[dict]:
+        with self._connect() as conn:
+            return bouts.list_pending_bouts(conn)
+
+    def cancel_bout(self, bout_id: int) -> None:
+        with self._connect() as conn:
+            bouts.cancel_bout(conn, bout_id)
+
+    # --- countries & flags -------------------------------------------------
+    def get_countries(self) -> list[dict]:
+        with self._connect() as conn:
+            return countries.list_countries(conn)
+
+    def get_flag_path(self, code: str) -> Path | None:
+        return countries.flag_path(self._flags_dir, code)
+
+    # --- in-game date ------------------------------------------------------
     def get_in_game_date(self) -> date:
         with self._connect() as conn:
             return game_state.get_in_game_date(conn)

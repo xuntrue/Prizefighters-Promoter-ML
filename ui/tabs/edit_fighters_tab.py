@@ -40,57 +40,14 @@ from api.PrizeFighterAPI import (
     format_fighter_name,
 )
 
-EDIT_RECORD = False # Set to False to hide the record fields and make this tab leave records untouched
+EDIT_RECORD = True # Set to False to hide the record fields and make this tab leave records untouched
+
+from ui.dialogs import TypeToConfirmDialog
 
 EMPTY = "\u2014"
 RECORD_SPIN_MAX = 999
 
 DATE_FORMAT = "%d %B %Y"
-
-def _normalise_name(text: str) -> str:
-    """ Compare names ignoring case and stray/extra spaces """
-    return " ".join(text.split()).casefold()
-
-class _TypeNameToConfirm(QDialog):
-    """ Pop-up that only lets the user proceed after typing the fighter's full name """
-
-    def __init__(self, parent: QWidget, title: str, message: str, expected_name: str, confirm_label: str) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setMinimumWidth(420)
-        self._expected = _normalise_name(expected_name)
-
-        layout = QVBoxLayout(self)
-        text = QLabel(message)
-        text.setWordWrap(True)
-        layout.addWidget(text)
-
-        name_label = QLabel(expected_name)
-        name_label.setStyleSheet("font-weight: bold; font-size: 14pt;")
-        name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(name_label, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-        layout.addWidget(QLabel("Type the fighter's full name to confirm:"))
-        self.name_input = QLineEdit()
-        self.name_input.setPlaceholderText("First name Last name")
-        layout.addWidget(self.name_input)
-
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        self.confirm_button = QPushButton(confirm_label)
-        self.confirm_button.setEnabled(False)
-        self.confirm_button.setAutoDefault(False)
-        cancel_button = QPushButton("Cancel")
-        cancel_button.setDefault(True)  # pressing Enter cancels rather than confirms
-        buttons.addWidget(self.confirm_button)
-        buttons.addWidget(cancel_button)
-        layout.addLayout(buttons)
-
-        self.name_input.textChanged.connect(
-            lambda t: self.confirm_button.setEnabled(_normalise_name(t) == self._expected)
-        )
-        self.confirm_button.clicked.connect(self.accept)
-        cancel_button.clicked.connect(self.reject)
 
 class EditFightersTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -209,17 +166,17 @@ class EditFightersTab(QWidget):
         for spin in (self.wins, self.ko_wins, self.losses, self.draws):
             spin.setRange(0, RECORD_SPIN_MAX)
 
-        form.addRow("First name", self.first_name)
-        form.addRow("Last name", self.last_name)
+        form.addRow("First name *", self.first_name)
+        form.addRow("Last name *", self.last_name)
         form.addRow("Nickname", self.nickname)
         form.addRow("Nickname placement", self.placement)
-        form.addRow("Hometown", self.hometown)
-        form.addRow("Country", self.country)
-        form.addRow("Birthday", birthday_row)
-        form.addRow("Weight", self.weight)
-        form.addRow("Reach", self.reach)
-        form.addRow("Stance", self.stance)
-        form.addRow("Style", self.style)
+        form.addRow("Hometown *", self.hometown)
+        form.addRow("Country *", self.country)
+        form.addRow("Birthday *", birthday_row)
+        form.addRow("Weight *", self.weight)
+        form.addRow("Reach *", self.reach)
+        form.addRow("Stance *", self.stance)
+        form.addRow("Style *", self.style)
 
         if EDIT_RECORD:
             spacer = QWidget()
@@ -329,7 +286,7 @@ class EditFightersTab(QWidget):
         self.editor.setEnabled(enabled)
 
     def _clear_editor(self) -> None:
-        """Back to the 'nothing selected' state, without leaving stale data on screen."""
+        """ Back to the 'nothing selected' state, without leaving stale data on screen """
         self._current_id = None
         self._loaded = None
         self.editing_label.setText("Select a fighter from the list.")
@@ -418,7 +375,7 @@ class EditFightersTab(QWidget):
     # Updating
     # ------------------------------------------------------------------ #
     def _form_fighter(self) -> NewFighter | None:
-        """Read the form into a NewFighter, or show a pop-up and return None."""
+        """ Read the form into a NewFighter, or show a pop-up and return None """
         birthdate = self._birthdate()
         code = self.country.currentData()
         required = [
@@ -460,7 +417,7 @@ class EditFightersTab(QWidget):
         )
 
     def _describe_changes(self, new: NewFighter) -> list[str]:
-        """Human-readable 'Field: old -> new' lines for everything that differs."""
+        """ Human-readable 'Field: old -> new' lines for everything that differs """
         old = self._loaded
         pairs = [
             ("First name", old["first_name"], new.first_name.strip()),
@@ -530,14 +487,22 @@ class EditFightersTab(QWidget):
         full_name = f"{self._loaded['first_name']} {self._loaded['last_name']}"  # as saved, no nickname
         in_game_date = self.api.get_in_game_date().strftime(DATE_FORMAT)
 
-        dialog = _TypeNameToConfirm(
+        belts = self.api.get_belts_held(fighter_id)
+        belt_note = ""
+        if belts:
+            names = ", ".join(b["weight_class"] for b in belts)
+            belt_note = f" They currently hold the {names} championship, which will become vacant."
+
+        dialog = TypeToConfirmDialog(
             self,
             "Retire fighter?",
             f"You are about to retire fighter #{fighter_id}. They will be marked as retired as of "
-            f"\n{in_game_date} (the current in-game date) \n and will no longer count as part of your "
-            f"promotion. Any unsaved edits in the form are discarded.",
+            f"{in_game_date} (the current in-game date) and will no longer count as part of your "
+            f"promotion.{belt_note} Any unsaved edits in the form are discarded.",
             full_name,
+            "Type the fighter's full name to confirm:",
             "Retire fighter",
+            "First name Last name",
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return

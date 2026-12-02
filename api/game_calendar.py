@@ -29,9 +29,6 @@ def require_valid(d: date) -> None:
         why = why[0].upper() + why[1:]
     raise ValueError(f"{d.isoformat()} is not a valid in-game date. {why} Next valid date: {snap_forward(d).isoformat()}.")
 
-# --- CREATE --- 
-
-# --- READ ---
 def game_date_parts(d: date) -> tuple[int, int, int, int]:
     """(year, month, week 1-4, weekday) of the game month a valid date belongs to.
 
@@ -52,6 +49,9 @@ def game_date_from_parts(year: int, month: int, week: int, weekday: int) -> date
     first_monday = first + timedelta(days=(7 - first.weekday()) % 7)
     return first_monday + timedelta(weeks=week - 1, days=weekday)  # Mon/Fri/Sat = +0/+4/+5 days
 
+# --- CREATE ---
+
+# --- READ ---
 def game_day_number(d: date) -> int:
     """ The game's own day of the month, 1-28 (Mondays 1/8/15/22, Fridays 6/13/20/27, ...) """
     _, _, week, weekday = game_date_parts(d)
@@ -82,6 +82,26 @@ def next_game_date(d: date) -> date:
         monday += timedelta(weeks=1)
     return monday
 
+def upcoming_bout_days(after: date, count: int) -> list[date]:
+    """ The next `count` bout days (Saturdays) strictly after the valid in-game date `after` """
+    require_valid(after)
+    days: list[date] = []
+    d = after
+    while len(days) < count:
+        d = next_game_date(d)
+        if d.weekday() == SATURDAY:
+            days.append(d)
+    return days
+
+def can_request_bout(d: date) -> bool:
+    """ Bout scheduling requests can only be made on a Monday or Friday """
+    return is_valid_game_date(d) and d.weekday() in (MONDAY, FRIDAY)
+
+
+def is_bout_day(d: date) -> bool:
+    """ Bouts can only take place on a Saturday (of a non-skipped week) """
+    return is_valid_game_date(d) and d.weekday() == SATURDAY
+
 # --- UPDATE ---
 def snap_forward(d: date) -> date:
     """ `d` itself if valid, otherwise the first valid in-game date after it """
@@ -90,13 +110,5 @@ def snap_forward(d: date) -> date:
         if is_valid_game_date(candidate):
             return candidate
     raise RuntimeError("No valid in-game date within two weeks; this should be impossible.")
-
-def can_request_bout(d: date) -> bool:
-    """ Bout scheduling requests can only be made on a Monday or Friday """
-    return is_valid_game_date(d) and d.weekday() in (MONDAY, FRIDAY)
-
-def is_bout_day(d: date) -> bool:
-    """ Bouts can only take place on a Saturday (of a non-skipped week) """
-    return is_valid_game_date(d) and d.weekday() == SATURDAY
 
 # --- DELETE ---
