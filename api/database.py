@@ -20,7 +20,8 @@ DB_FILENAME = "prizefighters.db"
 #   4: + champion, bouts
 #   5: + career_statistics
 #   6: career_statistics gains CHECK (punches_landed <= punches_thrown)
-SCHEMA_VERSION = 6
+#   7: + rankings, ranking_entries, ranking_entry_belts
+SCHEMA_VERSION = 7
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -41,7 +42,7 @@ CREATE TABLE IF NOT EXISTS records (
 )
 """
 
-# One belt per weight class; fighter_id NULL means vacant
+# One belt per weight class; fighter_id NULL means vacant.
 _CHAMPION_SQL = """
 CREATE TABLE IF NOT EXISTS champion (
     weight_class_id INTEGER PRIMARY KEY REFERENCES weight_classes (weight_class_id) ON DELETE CASCADE,
@@ -49,7 +50,7 @@ CREATE TABLE IF NOT EXISTS champion (
 )
 """
 
-# Stages: scheduled -> evented -> meta -> completed. Later stages will add their own data
+# Stages: scheduled -> evented -> meta -> completed. Later stages will add their own data.
 _BOUTS_SQL = """
 CREATE TABLE IF NOT EXISTS bouts (
     bout_id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,10 +75,10 @@ _BOUTS_INDEXES = (
 )
 _BOUTS_INDEXES_SQL = ";\n".join(_BOUTS_INDEXES)
 
-# Append-only history: a new row (full snapshot) each time any career number changes
-# The statistic columns come from CAREER_STAT_FIELDS, so there is one list to maintain
+# Append-only history: a new row (full snapshot) each time any career number changes.
+# The statistic columns come from CAREER_STAT_FIELDS, so there is one list to maintain.
 _CAREER_STAT_COLUMNS = ",\n".join(
-f"    {name} INTEGER NOT NULL DEFAULT 0 CHECK ({name} >= 0)" for name in CAREER_STAT_FIELDS
+    f"    {name} INTEGER NOT NULL DEFAULT 0 CHECK ({name} >= 0)" for name in CAREER_STAT_FIELDS
 )
 _CAREER_STATS_SQL = f"""
 CREATE TABLE IF NOT EXISTS career_statistics (
@@ -94,7 +95,51 @@ _CAREER_STATS_INDEX = (
     "ON career_statistics (fighter_id, career_stat_id)"
 )
 
-# Full, current schema: used only for brand-new databases
+# Monthly top-10 snapshots
+# weight_class_id is deliberately NOT a foreign key (and the name is copied):history must survivethedivision being deleted.
+# add_weight_class never reuses an id that appears here, so a deleted division's history can't be mistaken for a new one.
+_RANKINGS_SQL = """
+CREATE TABLE IF NOT EXISTS rankings (
+    ranking_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    weight_class_id       INTEGER NOT NULL,
+    weight_class_name     TEXT NOT NULL,                -- the division's name when recorded
+    game_year             INTEGER NOT NULL,
+    game_month            INTEGER NOT NULL CHECK (game_month BETWEEN 1 AND 12),
+    recorded_in_game_date TEXT NOT NULL,                -- the Monday/Friday it was recorded on
+    recorded_real_date    TEXT NOT NULL,
+    champion_fighter_id   INTEGER REFERENCES fighters (fighter_id),  -- division's belt holder then; NULL = vacant
+    UNIQUE (weight_class_id, game_year, game_month)
+)
+"""
+_RANKING_ENTRIES_SQL = """
+CREATE TABLE IF NOT EXISTS ranking_entries (
+    ranking_id INTEGER NOT NULL REFERENCES rankings (ranking_id) ON DELETE CASCADE,
+    rank       INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 10),
+    fighter_id INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    wins       INTEGER NOT NULL CHECK (wins >= 0),      -- professional record when recorded
+    ko_wins    INTEGER NOT NULL CHECK (ko_wins >= 0),
+    losses     INTEGER NOT NULL CHECK (losses >= 0),
+    draws      INTEGER NOT NULL CHECK (draws >= 0),
+    PRIMARY KEY (ranking_id, rank),
+    UNIQUE (ranking_id, fighter_id),
+    CHECK (ko_wins <= wins)
+)
+"""
+_RANKING_BELTS_SQL = """
+CREATE TABLE IF NOT EXISTS ranking_entry_belts (
+    ranking_id             INTEGER NOT NULL,
+    fighter_id             INTEGER NOT NULL,
+    belt_weight_class_id   INTEGER NOT NULL,            -- which division's belt (may differ from the ranking's)
+    belt_weight_class_name TEXT NOT NULL,
+    PRIMARY KEY (ranking_id, fighter_id, belt_weight_class_id),
+    FOREIGN KEY (ranking_id, fighter_id) REFERENCES ranking_entries (ranking_id, fighter_id) ON DELETE CASCADE
+)
+"""
+_RANKINGS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_ranking_entries_fighter ON ranking_entries (fighter_id)"
+)
+
+# Full, current schema: used only for brand-new databases.
 SCHEMA = f"""
 -- One row only (id is pinned to 1): the simulation's own calendar.
 CREATE TABLE IF NOT EXISTS game_state (
@@ -149,10 +194,18 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_CAREER_STATS_INDEX};
 
+{_RANKINGS_SQL};
+
+{_RANKING_ENTRIES_SQL};
+
+{_RANKING_BELTS_SQL};
+
+{_RANKINGS_INDEX};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
-# Standard professional divisions. Edit to match the game's own list
+# Standard professional divisions. Edit to match the game's own list.
 DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
     ("Minimumweight", 105),
     ("Light Flyweight", 108),
@@ -189,7 +242,7 @@ def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 def _add_punches_check(conn: sqlite3.Connection) -> None:
-    """ SQLite can't add a table-level CHECK in place, so rebuild career_statistics with it """
+    """SQLite can't add a table-level CHECK in place, so rebuild career_statistics with it."""
     bad = conn.execute(
         "SELECT COUNT(*) FROM career_statistics WHERE punches_landed > punches_thrown"
     ).fetchone()[0]
@@ -207,7 +260,7 @@ def _add_punches_check(conn: sqlite3.Connection) -> None:
     conn.execute(_CAREER_STATS_INDEX)
 
 def _migrate(conn: sqlite3.Connection, version: int) -> None:
-    """ Upgrade an existing database, one version step at a time, in one transaction """
+    """Upgrade an existing database, one version step at a time, in one transaction."""
     conn.execute("BEGIN")  # all steps commit together or not at all
     if version < 2:
         conn.execute(_RECORDS_SQL)
@@ -229,10 +282,15 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         conn.execute(_CAREER_STATS_INDEX)
     if version == 5:
         _add_punches_check(conn)  # (older versions just created the table with the rule above)
+    if version < 7:
+        conn.execute(_RANKINGS_SQL)
+        conn.execute(_RANKING_ENTRIES_SQL)
+        conn.execute(_RANKING_BELTS_SQL)
+        conn.execute(_RANKINGS_INDEX)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 def _check_career_columns(conn: sqlite3.Connection) -> None:
-    """ Fail loudly if CAREER_STAT_FIELDS gained a field that the table does not have yet """
+    """Fail loudly if CAREER_STAT_FIELDS gained a field that the table does not have yet."""
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(career_statistics)")}
     missing = [name for name in CAREER_STAT_FIELDS if name not in existing]
     if missing:
@@ -242,7 +300,7 @@ def _check_career_columns(conn: sqlite3.Connection) -> None:
         )
 
 def initialize(db_path: Path) -> None:
-    """ Create the .db file, schema and seed rows if they do not exist yet """
+    """Create the .db file, schema and seed rows if they do not exist yet."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with connection(db_path) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]

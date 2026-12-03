@@ -4,7 +4,7 @@ from pathlib import Path
 
 import logging
 
-from . import bouts, career_statistics, champions, countries, database, fighters, game_calendar, game_state, records, weight_classes
+from . import bouts, career_statistics, champions, countries, database, fighters, game_calendar, game_state, rankings, records, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -19,6 +19,7 @@ from .fighters import (
 )
 from .bouts import CHAMPIONSHIP_ROUNDS, ROUND_OPTIONS, NewBout
 from .career_statistics import CAREER_STAT_FIELDS, CareerStatistics
+from .rankings import MAX_RANKED
 from .game_calendar import (
     GAME_WEEKDAYS,
     can_request_bout,
@@ -43,7 +44,7 @@ __all__ = [
     "GAME_WEEKDAYS", "can_request_bout", "describe_game_date", "game_date_from_parts", "game_date_parts",
     "game_day_number", "game_dates_in_month", "is_bout_day", "is_valid_game_date", "next_game_date",
     "snap_forward", "NewBout", "ROUND_OPTIONS", "CHAMPIONSHIP_ROUNDS",
-    "CareerStatistics", "CAREER_STAT_FIELDS",
+    "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED",
 ]
 
 logger = logging.getLogger(__name__)
@@ -101,19 +102,20 @@ class PrizefighterAPI:
 
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:
-        """ Sign a fighter as of the current in-game date; returns the FighterID """
+        """Sign a fighter as of the current in-game date; returns the FighterID."""
         with self._connect() as conn:
             signed_on = game_state.get_in_game_date(conn)
             return fighters.sign_fighter(conn, fighter, signed_on)
 
     def update_fighter(self, fighter_id: int, fighter: NewFighter, update_record: bool = False) -> None:
-        """ Overwrite a fighter's editable data; the record is only touched if `update_record` """
+        """Overwrite a fighter's editable data; the record is only touched if `update_record`."""
         with self._connect() as conn:
             fighters.update_fighter(conn, fighter_id, fighter, update_record)
 
     def search_fighters(
-        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all" # `status` is "active", "retired" or "all"
+        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all"
     ) -> list[dict]:
+        """`status` is "active", "retired" or "all"."""
         with self._connect() as conn:
             return fighters.search_fighters(conn, fighter_id, first_name, last_name, status)
 
@@ -126,7 +128,7 @@ class PrizefighterAPI:
             return fighters.list_fighters(conn, active_only)
 
     def retire_fighter(self, fighter_id: int) -> None:
-        """ Retire a fighter as of the current in-game date """
+        """Retire a fighter as of the current in-game date."""
         with self._connect() as conn:
             retired_on = game_state.get_in_game_date(conn)
             fighters.retire_fighter(conn, fighter_id, retired_on)
@@ -174,23 +176,23 @@ class PrizefighterAPI:
             return champions.get_belts_held(conn, fighter_id)
 
     def vacate_belt(self, weight_class_id: int, fighter_id: int) -> None:
-        """ The fighter gives up (or is stripped of) this belt; it becomes vacant """
+        """The fighter gives up (or is stripped of) this belt; it becomes vacant."""
         with self._connect() as conn:
             champions.vacate_belt(conn, weight_class_id, fighter_id)
 
     def set_champion(self, weight_class_id: int, fighter_id: int | None) -> None:
-        """ Crown a fighter (or None = vacant). Used when recording title-fight results """
+        """Crown a fighter (or None = vacant). Used when recording title-fight results."""
         with self._connect() as conn:
             champions.set_champion(conn, weight_class_id, fighter_id)
 
     # --- bouts -------------------------------------------------------------
     def get_scheduling_status(self) -> tuple[bool, str]:
-        """ (open?, message): bouts can only be scheduled on a Monday or Friday """
+        """(open?, message): bouts can only be scheduled on a Monday or Friday."""
         with self._connect() as conn:
             return bouts.scheduling_status(game_state.get_in_game_date(conn))
 
     def get_upcoming_bout_days(self, count: int) -> list[date]:
-        """ The next `count` bout Saturdays after the current in-game date """
+        """The next `count` bout Saturdays after the current in-game date."""
         with self._connect() as conn:
             return game_calendar.upcoming_bout_days(game_state.get_in_game_date(conn), count)
 
@@ -203,7 +205,7 @@ class PrizefighterAPI:
             return bouts.championship_status(conn, weight_class_id, red_id, blue_id)
 
     def schedule_bout(self, bout: NewBout) -> int:
-        """ Schedule a bout as of the current in-game date; returns the bout_id """
+        """Schedule a bout as of the current in-game date; returns the bout_id."""
         with self._connect() as conn:
             return bouts.schedule_bout(conn, bout, game_state.get_in_game_date(conn))
 
@@ -217,22 +219,53 @@ class PrizefighterAPI:
 
     # --- career statistics (append-only history) ---------------------------
     def add_career_statistics(self, fighter_id: int, stats: CareerStatistics) -> int:
-        """ Append a snapshot stamped with the current in-game date; returns its career_stat_id """
+        """Append a snapshot stamped with the current in-game date; returns its career_stat_id."""
         with self._connect() as conn:
             recorded_on = game_state.get_in_game_date(conn)
             return career_statistics.add_career_statistics(conn, fighter_id, stats, recorded_on)
 
     def get_career_statistics(self, fighter_id: int) -> CareerStatistics:
-        """ Current totals: the newest snapshot, or all zeros for a fighter with none yet """
+        """Current totals: the newest snapshot, or all zeros for a fighter with none yet."""
         with self._connect() as conn:
             return career_statistics.get_latest(conn, fighter_id)
 
     def get_career_statistics_history(self, fighter_id: int) -> list[dict]:
-        """ Every snapshot of one fighter, oldest first """
+        """Every snapshot of one fighter, oldest first."""
         with self._connect() as conn:
             return career_statistics.get_history(conn, fighter_id)
 
-    # --- in-game date ------------------------------------------------------
+    # --- rankings (monthly top-10 snapshots) -------------------------------
+    def get_ranking_overview(self) -> dict:
+        """Whether rankings can be recorded today, for which game month, and which divisions are done."""
+        with self._connect() as conn:
+            return rankings.recording_overview(conn, game_state.get_in_game_date(conn))
+
+    def get_previous_ranking(self, weight_class_id: int) -> dict | None:
+        with self._connect() as conn:
+            return rankings.get_previous_ranking(conn, weight_class_id)
+
+    def record_ranking(self, weight_class_id: int, fighter_ids: list[int]) -> int:
+        """Save a division's ranking (best first) for the current game month; returns ranking_id."""
+        with self._connect() as conn:
+            return rankings.record_ranking(conn, weight_class_id, fighter_ids, game_state.get_in_game_date(conn))
+
+    def get_rankings(self, weight_class_id: int | None = None) -> list[dict]:
+        with self._connect() as conn:
+            return rankings.list_rankings(conn, weight_class_id)
+
+    def get_ranking(self, ranking_id: int) -> dict | None:
+        with self._connect() as conn:
+            return rankings.get_ranking(conn, ranking_id)
+
+    def get_ranking_divisions(self) -> list[dict]:
+        with self._connect() as conn:
+            return rankings.get_ranking_divisions(conn)
+
+    def delete_ranking(self, ranking_id: int) -> None:
+        with self._connect() as conn:
+            rankings.delete_ranking(conn, ranking_id)
+
+# --- in-game date ------------------------------------------------------
     def get_in_game_date(self) -> date:
         with self._connect() as conn:
             return game_state.get_in_game_date(conn)
