@@ -16,8 +16,7 @@ class CareerStatistics:
     titles_defended: int = 0
     total_fans: int = 0
 
-# Derived from the dataclass above so the two can never disagree.
-CAREER_STAT_FIELDS = tuple(f.name for f in fields(CareerStatistics))
+CAREER_STAT_FIELDS = tuple(f.name for f in fields(CareerStatistics)) # Derived from the dataclass above so the two can never disagree
 
 def stats_errors(stats: CareerStatistics) -> list[str]:
     errors: list[str] = []
@@ -27,7 +26,7 @@ def stats_errors(stats: CareerStatistics) -> list[str]:
             errors.append(f"{name} must be a whole number.")
         elif value < 0:
             errors.append(f"{name} can't be negative.")
-    if not errors and stats.punches_landed > stats.punches_thrown:
+    if not errors and stats.punches_landed > stats.punches_thrown: # Only check this if the other values are valid, otherwise it will be confusing
         errors.append("punches_landed can't exceed punches_thrown.")
     return errors
 
@@ -59,16 +58,17 @@ def add_career_statistics(
 
 # --- READ ---
 def get_history(conn: sqlite3.Connection, fighter_id: int) -> list[dict]:
-    """Every snapshot of one fighter, oldest first (empty for fighters with none yet)."""
+    """ Every snapshot of one fighter, oldest first (empty for fighters with none yet) """
     rows = conn.execute(
         "SELECT * FROM career_statistics WHERE fighter_id = ? ORDER BY career_stat_id", (fighter_id,)
     ).fetchall()
     return [dict(r) for r in rows]
 
-def get_latest(conn: sqlite3.Connection, fighter_id: int) -> CareerStatistics:
-    """The fighter's current totals: their newest snapshot, or all zeros if they have none.
 
-    Use `dataclasses.replace(latest, punches_thrown=...)` to build the next snapshot.
+def get_latest(conn: sqlite3.Connection, fighter_id: int) -> CareerStatistics:
+    """
+    The fighter's current totals: their newest snapshot, or all zeros if they have none
+    Use `dataclasses.replace(latest, punches_thrown=...)` to build the next snapshot
     """
     row = conn.execute(
         "SELECT * FROM career_statistics WHERE fighter_id = ? ORDER BY career_stat_id DESC LIMIT 1",

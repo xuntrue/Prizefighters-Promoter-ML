@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS records (
 )
 """
 
-# One belt per weight class; fighter_id NULL means vacant.
+# One belt per weight class; fighter_id NULL means vacant
 _CHAMPION_SQL = """
 CREATE TABLE IF NOT EXISTS champion (
     weight_class_id INTEGER PRIMARY KEY REFERENCES weight_classes (weight_class_id) ON DELETE CASCADE,
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS champion (
 )
 """
 
-# Stages: scheduled -> evented -> meta -> completed. Later stages will add their own data.
+# Stages: scheduled -> evented -> meta -> completed. Later stages will add their own data
 _BOUTS_SQL = """
 CREATE TABLE IF NOT EXISTS bouts (
     bout_id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,7 +77,7 @@ _BOUTS_INDEXES_SQL = ";\n".join(_BOUTS_INDEXES)
 # Append-only history: a new row (full snapshot) each time any career number changes
 # The statistic columns come from CAREER_STAT_FIELDS, so there is one list to maintain
 _CAREER_STAT_COLUMNS = ",\n".join(
-    f"    {name} INTEGER NOT NULL DEFAULT 0 CHECK ({name} >= 0)" for name in CAREER_STAT_FIELDS
+f"    {name} INTEGER NOT NULL DEFAULT 0 CHECK ({name} >= 0)" for name in CAREER_STAT_FIELDS
 )
 _CAREER_STATS_SQL = f"""
 CREATE TABLE IF NOT EXISTS career_statistics (
@@ -175,7 +175,7 @@ DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
 
 @contextmanager
 def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
-    """ Open a connection; commit on success, roll back on error, always close """
+    """Open a connection; commit on success, roll back on error, always close."""
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")  # off by default in SQLite
@@ -207,7 +207,7 @@ def _add_punches_check(conn: sqlite3.Connection) -> None:
     conn.execute(_CAREER_STATS_INDEX)
 
 def _migrate(conn: sqlite3.Connection, version: int) -> None:
-    """Upgrade an existing database, one version step at a time, in one transaction."""
+    """ Upgrade an existing database, one version step at a time, in one transaction """
     conn.execute("BEGIN")  # all steps commit together or not at all
     if version < 2:
         conn.execute(_RECORDS_SQL)
@@ -223,8 +223,8 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         for statement in _BOUTS_INDEXES:
             conn.execute(statement)
     if version < 5:
-        # Deliberately no backfill: fighters signed before this table existed have no rows
-        # Get their first snapshot the first time their statistics are recorded
+        # Deliberately no backfill: fighters signed before this table existed have no rows,
+        # and get their first snapshot the first time their statistics are recorded.
         conn.execute(_CAREER_STATS_SQL)
         conn.execute(_CAREER_STATS_INDEX)
     if version == 5:
