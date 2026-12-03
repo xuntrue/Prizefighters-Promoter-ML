@@ -28,7 +28,7 @@ def get_belts_held(conn: sqlite3.Connection, fighter_id: int) -> list[dict]:
     rows = conn.execute(_SELECT + " WHERE c.fighter_id = ?", (fighter_id,)).fetchall()
     return [dict(r) for r in rows]
 
-# ---UPDATE ---
+# --- UDPATE ---
 def set_champion(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int | None) -> None:
     """ Crown a fighter, or pass None to make the belt vacant """
     if fighter_id is not None and conn.execute(
@@ -40,6 +40,15 @@ def set_champion(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int
     )
     if cursor.rowcount == 0:
         raise ValueError("That weight class has no championship record.")
+
+def vacate_belt(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int) -> None:
+    """ Make one belt vacant, but only if this fighter really holds it right now """
+    cursor = conn.execute(
+        "UPDATE champion SET fighter_id = NULL WHERE weight_class_id = ? AND fighter_id = ?",
+        (weight_class_id, fighter_id),
+    )
+    if cursor.rowcount == 0:
+        raise ValueError("That fighter doesn't currently hold this belt.")
 
 def vacate_belts_held_by(conn: sqlite3.Connection, fighter_id: int) -> int:
     """ Make every belt this fighter holds vacant; returns how many there were """

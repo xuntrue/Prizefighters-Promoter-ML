@@ -99,21 +99,6 @@ class PrizefighterAPI:
         with self._connect() as conn:
             weight_classes.delete_weight_class(conn, weight_class_id)
 
-    # --- in-game date ------------------------------------------------------
-    def get_in_game_date(self) -> date:
-        with self._connect() as conn:
-            return game_state.get_in_game_date(conn)
-
-    def set_in_game_date(self, new_date: date) -> None:
-        """ Only valid in-game dates are accepted (see game_calendar) """
-        with self._connect() as conn:
-            game_state.set_in_game_date(conn, new_date)
-
-    def advance_in_game_date(self) -> date:
-        """ Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it """
-        with self._connect() as conn:
-            return game_state.advance_in_game_date(conn)
-
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:
         """ Sign a fighter as of the current in-game date; returns the FighterID """
@@ -127,9 +112,8 @@ class PrizefighterAPI:
             fighters.update_fighter(conn, fighter_id, fighter, update_record)
 
     def search_fighters(
-        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all"
+        self, fighter_id: str = "", first_name: str = "", last_name: str = "", status: str = "all" # `status` is "active", "retired" or "all"
     ) -> list[dict]:
-        """ `status` is "active", "retired" or "all" """
         with self._connect() as conn:
             return fighters.search_fighters(conn, fighter_id, first_name, last_name, status)
 
@@ -189,6 +173,11 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return champions.get_belts_held(conn, fighter_id)
 
+    def vacate_belt(self, weight_class_id: int, fighter_id: int) -> None:
+        """ The fighter gives up (or is stripped of) this belt; it becomes vacant """
+        with self._connect() as conn:
+            champions.vacate_belt(conn, weight_class_id, fighter_id)
+
     def set_champion(self, weight_class_id: int, fighter_id: int | None) -> None:
         """ Crown a fighter (or None = vacant). Used when recording title-fight results """
         with self._connect() as conn:
@@ -242,3 +231,18 @@ class PrizefighterAPI:
         """ Every snapshot of one fighter, oldest first """
         with self._connect() as conn:
             return career_statistics.get_history(conn, fighter_id)
+
+    # --- in-game date ------------------------------------------------------
+    def get_in_game_date(self) -> date:
+        with self._connect() as conn:
+            return game_state.get_in_game_date(conn)
+
+    def set_in_game_date(self, new_date: date) -> None:
+        """ Only valid in-game dates are accepted (see game_calendar) """
+        with self._connect() as conn:
+            game_state.set_in_game_date(conn, new_date)
+
+    def advance_in_game_date(self) -> date:
+        """ Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it """
+        with self._connect() as conn:
+            return game_state.advance_in_game_date(conn)

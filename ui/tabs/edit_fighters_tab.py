@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -40,13 +41,12 @@ from api.PrizeFighterAPI import (
     format_fighter_name,
 )
 
-EDIT_RECORD = True # Set to False to hide the record fields and make this tab leave records untouched
+EDIT_RECORD = False # Set to False to hide the record fields and make this tab leave records untouched
 
-from ui.dialogs import TypeToConfirmDialog
+from ui.dialogs import TypeToConfirmDialog, confirm_warning
 
 EMPTY = "\u2014"
 RECORD_SPIN_MAX = 999
-
 DATE_FORMAT = "%d %B %Y"
 
 class EditFightersTab(QWidget):
@@ -55,6 +55,7 @@ class EditFightersTab(QWidget):
         self.api = api
         self._current_id: int | None = None   # fighter shown in the editor
         self._loaded: dict | None = None      # that fighter as stored in the database
+        self._base_label = ""                 # editor heading without the belt line
 
         layout = QHBoxLayout(self)
         layout.addWidget(self._build_search_panel(), 1)
@@ -166,17 +167,17 @@ class EditFightersTab(QWidget):
         for spin in (self.wins, self.ko_wins, self.losses, self.draws):
             spin.setRange(0, RECORD_SPIN_MAX)
 
-        form.addRow("First name *", self.first_name)
-        form.addRow("Last name *", self.last_name)
+        form.addRow("First name", self.first_name)
+        form.addRow("Last name", self.last_name)
         form.addRow("Nickname", self.nickname)
         form.addRow("Nickname placement", self.placement)
-        form.addRow("Hometown *", self.hometown)
-        form.addRow("Country *", self.country)
-        form.addRow("Birthday *", birthday_row)
-        form.addRow("Weight *", self.weight)
-        form.addRow("Reach *", self.reach)
-        form.addRow("Stance *", self.stance)
-        form.addRow("Style *", self.style)
+        form.addRow("Hometown", self.hometown)
+        form.addRow("Country", self.country)
+        form.addRow("Birthday", birthday_row)
+        form.addRow("Weight", self.weight)
+        form.addRow("Reach", self.reach)
+        form.addRow("Stance", self.stance)
+        form.addRow("Style", self.style)
 
         if EDIT_RECORD:
             spacer = QWidget()
@@ -203,7 +204,10 @@ class EditFightersTab(QWidget):
         self.update_button = QPushButton("Update fighter")
         self.update_button.setDefault(True)
         self.retire_button = QPushButton("Retire fighter")
+        self.vacate_button = QPushButton("Vacate belt")
+        self.vacate_button.setEnabled(False)   # only when the fighter holds a belt
         buttons.addWidget(self.retire_button)
+        buttons.addWidget(self.vacate_button)
         buttons.addStretch()
         buttons.addWidget(self.revert_button)
         buttons.addWidget(self.update_button)
@@ -231,9 +235,10 @@ class EditFightersTab(QWidget):
         self.revert_button.clicked.connect(self._revert)
         self.update_button.clicked.connect(self._update_fighter)
         self.retire_button.clicked.connect(self._retire_fighter)
+        self.vacate_button.clicked.connect(self._vacate_belt)
 
     def refresh(self) -> None:
-        """ Re-run the search (called when this tab is shown, e.g. after signing someone) """
+        """Re-run the search (called when this tab is shown, e.g. after signing someone)."""
         if self._current_id is not None:
             current = self.api.get_fighter(self._current_id)
             if current is None or not current["is_active"]:
@@ -290,6 +295,7 @@ class EditFightersTab(QWidget):
         self._current_id = None
         self._loaded = None
         self.editing_label.setText("Select a fighter from the list.")
+        self.vacate_button.setEnabled(False)
         for line_edit in (self.first_name, self.last_name, self.nickname, self.hometown):
             line_edit.clear()
         self.country.setCurrentIndex(-1)
@@ -312,7 +318,8 @@ class EditFightersTab(QWidget):
         name = format_fighter_name(
             fighter["first_name"], fighter["last_name"], fighter["nickname"], fighter["nickname_placement"]
         )
-        self.editing_label.setText(f"Editing fighter #{fighter_id}: {name}")
+        self._base_label = f"Editing fighter #{fighter_id}: {name}"
+        self._refresh_belt_ui()
 
         self.first_name.setText(fighter["first_name"])
         self.last_name.setText(fighter["last_name"])
@@ -479,6 +486,54 @@ class EditFightersTab(QWidget):
         self._run_search()               # names may have changed
         self._load_fighter(fighter_id)   # show what is actually stored
         self.status_label.setText(f"Updated fighter #{fighter_id}.")
+
+    def _refresh_belt_ui(self) -> None:
+        """ Show which belts the loaded fighter holds and enable 'Vacate belt' accordingly """
+        belts = self.api.get_belts_held(self._current_id) if self._current_id is not None else []
+        label = self._base_label
+        if belts:
+            label += "\nChampion: " + ", ".join(b["weight_class"] for b in belts)
+        self.editing_label.setText(label)
+        self.vacate_button.setEnabled(bool(belts))
+
+    def _vacate_belt(self) -> None:
+        if self._current_id is None or self._loaded is None:
+            return
+        fighter_id = self._current_id
+        belts = self.api.get_belts_held(fighter_id)   # fresh, in case it changed since loading
+        if not belts:
+            QMessageBox.information(self, "No belt", "This fighter doesn't hold a championship belt.")
+            self._refresh_belt_ui()
+            return
+
+        if len(belts) == 1:
+            belt = belts[0]
+        else:
+            names = [b["weight_class"] for b in belts]
+            choice, ok = QInputDialog.getItem(self, "Vacate belt", "Which championship?", names, 0, False)
+            if not ok:
+                return
+            belt = belts[names.index(choice)]
+
+        full_name = f"{self._loaded['first_name']} {self._loaded['last_name']}"
+        if not confirm_warning(
+            self,
+            "Vacate championship?",
+            f"Vacate the {belt['weight_class']} championship?",
+            f"{full_name} will no longer be the {belt['weight_class']} champion and the belt will "
+            f"be vacant. It can only be won again in a championship bout.",
+            confirm_label="Vacate belt",
+        ):
+            return
+
+        try:
+            self.api.vacate_belt(belt["weight_class_id"], fighter_id)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot vacate belt", str(exc))
+            self._refresh_belt_ui()
+            return
+        self._refresh_belt_ui()
+        self.status_label.setText(f"{full_name} vacated the {belt['weight_class']} championship.")
 
     def _retire_fighter(self) -> None:
         if self._current_id is None or self._loaded is None:
