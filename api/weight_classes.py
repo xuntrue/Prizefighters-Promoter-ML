@@ -1,3 +1,5 @@
+"""Weight classes: lookup and management."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -5,7 +7,7 @@ import sqlite3
 from . import champions
 
 WEIGHT_FLOOR_LBS = 100       # the game's lightest possible weigh-in
-MAX_CLASS_LIMIT_LBS = 300    # sanity cap for a class's upper limit
+MAX_CLASS_LIMIT_LBS = 999    # sanity cap for a class's upper limit
 
 _LIST_SQL = """
     SELECT wc.weight_class_id, wc.name, wc.max_weight_lbs,
@@ -14,16 +16,6 @@ _LIST_SQL = """
     FROM weight_classes wc
     ORDER BY wc.max_weight_lbs IS NULL, wc.max_weight_lbs
 """
-
-def class_for_weight(conn: sqlite3.Connection, weight_lbs: int) -> dict | None:
-    """Lightest division whose (inclusive) limit covers this weight."""
-    row = conn.execute(
-        "SELECT weight_class_id, name, max_weight_lbs FROM weight_classes "
-        "WHERE max_weight_lbs IS NULL OR max_weight_lbs >= ? "
-        "ORDER BY max_weight_lbs IS NULL, max_weight_lbs LIMIT 1",
-        (weight_lbs,),
-    ).fetchone()
-    return dict(row) if row else None
 
 def _validate(
     conn: sqlite3.Connection,
@@ -68,10 +60,15 @@ def _validate(
 def add_weight_class(conn: sqlite3.Connection, name: str, max_weight_lbs: int | None) -> int:
     name, max_weight_lbs = _validate(conn, name, max_weight_lbs)
     # Pick the id ourselves: SQLite would reuse the highest id after it was deleted, and a deleted
-    # division's id lives on in the rankings history.
+    # division's id lives on in the ranking history (as a division, a belt, or a fighter's division).
     new_id = conn.execute(
-        "SELECT MAX(COALESCE((SELECT MAX(weight_class_id) FROM weight_classes), 0), "
-        "COALESCE((SELECT MAX(weight_class_id) FROM rankings), 0)) + 1"
+        "SELECT MAX("
+        "COALESCE((SELECT MAX(weight_class_id) FROM weight_classes), 0), "
+        "COALESCE((SELECT MAX(weight_class_id) FROM rankings), 0), "
+        "COALESCE((SELECT MAX(belt_weight_class_id) FROM ranking_entry_belts), 0), "
+        "COALESCE((SELECT MAX(weight_class_id) FROM p4p_ranking_entries), 0), "
+        "COALESCE((SELECT MAX(belt_weight_class_id) FROM p4p_entry_belts), 0)"
+        ") + 1"
     ).fetchone()[0]
     conn.execute(
         "INSERT INTO weight_classes (weight_class_id, name, max_weight_lbs) VALUES (?, ?, ?)",
@@ -82,10 +79,8 @@ def add_weight_class(conn: sqlite3.Connection, name: str, max_weight_lbs: int | 
 
 # --- READ ---
 def list_weight_classes(conn: sqlite3.Connection) -> list[dict]:
-    """
-    All classes, lightest first. `min_weight_lbs` is derived:
-    one pound above the next lighter class's limit (or the game's floor for the lightest class)
-    """
+    """All classes, lightest first. `min_weight_lbs` is derived: one pound above the
+    next lighter class's limit (or the game's floor for the lightest class)."""
     classes: list[dict] = []
     previous_max: int | None = None
     for row in conn.execute(_LIST_SQL).fetchall():
@@ -94,6 +89,16 @@ def list_weight_classes(conn: sqlite3.Connection) -> list[dict]:
         previous_max = wc["max_weight_lbs"]
         classes.append(wc)
     return classes
+
+def class_for_weight(conn: sqlite3.Connection, weight_lbs: int) -> dict | None:
+    """Lightest division whose (inclusive) limit covers this weight."""
+    row = conn.execute(
+        "SELECT weight_class_id, name, max_weight_lbs FROM weight_classes "
+        "WHERE max_weight_lbs IS NULL OR max_weight_lbs >= ? "
+        "ORDER BY max_weight_lbs IS NULL, max_weight_lbs LIMIT 1",
+        (weight_lbs,),
+    ).fetchone()
+    return dict(row) if row else None
 
 # --- UPDATE ---
 def update_weight_class(

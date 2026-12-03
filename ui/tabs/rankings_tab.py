@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 from datetime import date
 
 from PySide6.QtCore import Qt
@@ -21,20 +22,7 @@ from PySide6.QtWidgets import (
 
 from api.PrizeFighterAPI import MAX_RANKED, PrizefighterAPI, format_fighter_name
 from ui.dialogs import confirm_warning
-
-def _make_table(headers: list[str], stretch_column: int) -> QTableWidget:
-    table = QTableWidget(0, len(headers))
-    table.setHorizontalHeaderLabels(headers)
-    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-    table.verticalHeader().setVisible(False)
-    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-    table.horizontalHeader().setSectionResizeMode(stretch_column, QHeaderView.ResizeMode.Stretch)
-    return table
-
-def _record_text(wins: int | None, ko_wins: int | None, losses: int | None, draws: int | None) -> str:
-    return f"{wins or 0}-{losses or 0}-{draws or 0} ({ko_wins or 0} KO)"
+from ui.widgets import make_table as _make_table, record_text as _record_text
 
 class RankingsTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:

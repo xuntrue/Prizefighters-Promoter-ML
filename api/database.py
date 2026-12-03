@@ -1,10 +1,10 @@
 from __future__ import annotations
+
+import sqlite3
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Iterator
-
-import sqlite3
 
 from .career_statistics import CAREER_STAT_FIELDS
 from .game_calendar import snap_forward
@@ -21,7 +21,8 @@ DB_FILENAME = "prizefighters.db"
 #   5: + career_statistics
 #   6: career_statistics gains CHECK (punches_landed <= punches_thrown)
 #   7: + rankings, ranking_entries, ranking_entry_belts
-SCHEMA_VERSION = 7
+#   8: + p4p_rankings, p4p_ranking_entries, p4p_entry_belts
+SCHEMA_VERSION = 8
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -95,9 +96,9 @@ _CAREER_STATS_INDEX = (
     "ON career_statistics (fighter_id, career_stat_id)"
 )
 
-# Monthly top-10 snapshots
-# weight_class_id is deliberately NOT a foreign key (and the name is copied):history must survivethedivision being deleted.
-# add_weight_class never reuses an id that appears here, so a deleted division's history can't be mistaken for a new one.
+# Monthly top-10 snapshots. weight_class_id is deliberately NOT a foreign key (and the name is
+# copied): history must survive the division being deleted. add_weight_class never reuses an id
+# that appears in any ranking table, so a deleted division's history can't be mistaken for a new one.
 _RANKINGS_SQL = """
 CREATE TABLE IF NOT EXISTS rankings (
     ranking_id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,6 +139,47 @@ CREATE TABLE IF NOT EXISTS ranking_entry_belts (
 _RANKINGS_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_ranking_entries_fighter ON ranking_entries (fighter_id)"
 )
+
+# Pound-for-pound: one top-15 snapshot per game month, across all divisions. Each entry keeps the
+# division the fighter was in at the time (id + name, no foreign key, so history survives deletion).
+_P4P_SQL = """
+CREATE TABLE IF NOT EXISTS p4p_rankings (
+    p4p_ranking_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_year             INTEGER NOT NULL,
+    game_month            INTEGER NOT NULL CHECK (game_month BETWEEN 1 AND 12),
+    recorded_in_game_date TEXT NOT NULL,
+    recorded_real_date    TEXT NOT NULL,
+    UNIQUE (game_year, game_month)
+)
+"""
+_P4P_ENTRIES_SQL = """
+CREATE TABLE IF NOT EXISTS p4p_ranking_entries (
+    p4p_ranking_id    INTEGER NOT NULL REFERENCES p4p_rankings (p4p_ranking_id) ON DELETE CASCADE,
+    rank              INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 15),
+    fighter_id        INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    weight_class_id   INTEGER NOT NULL,                 -- the fighter's division when recorded
+    weight_class_name TEXT NOT NULL,
+    wins              INTEGER NOT NULL CHECK (wins >= 0),   -- professional record when recorded
+    ko_wins           INTEGER NOT NULL CHECK (ko_wins >= 0),
+    losses            INTEGER NOT NULL CHECK (losses >= 0),
+    draws             INTEGER NOT NULL CHECK (draws >= 0),
+    PRIMARY KEY (p4p_ranking_id, rank),
+    UNIQUE (p4p_ranking_id, fighter_id),
+    CHECK (ko_wins <= wins)
+)
+"""
+_P4P_BELTS_SQL = """
+CREATE TABLE IF NOT EXISTS p4p_entry_belts (
+    p4p_ranking_id         INTEGER NOT NULL,
+    fighter_id             INTEGER NOT NULL,
+    belt_weight_class_id   INTEGER NOT NULL,
+    belt_weight_class_name TEXT NOT NULL,
+    PRIMARY KEY (p4p_ranking_id, fighter_id, belt_weight_class_id),
+    FOREIGN KEY (p4p_ranking_id, fighter_id)
+        REFERENCES p4p_ranking_entries (p4p_ranking_id, fighter_id) ON DELETE CASCADE
+)
+"""
+_P4P_INDEX = "CREATE INDEX IF NOT EXISTS idx_p4p_entries_fighter ON p4p_ranking_entries (fighter_id)"
 
 # Full, current schema: used only for brand-new databases.
 SCHEMA = f"""
@@ -202,6 +244,14 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_RANKINGS_INDEX};
 
+{_P4P_SQL};
+
+{_P4P_ENTRIES_SQL};
+
+{_P4P_BELTS_SQL};
+
+{_P4P_INDEX};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -226,6 +276,7 @@ DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
     ("Heavyweight", None),
 ]
 
+
 @contextmanager
 def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
     """Open a connection; commit on success, roll back on error, always close."""
@@ -240,6 +291,7 @@ def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
         raise
     finally:
         conn.close()
+
 
 def _add_punches_check(conn: sqlite3.Connection) -> None:
     """SQLite can't add a table-level CHECK in place, so rebuild career_statistics with it."""
@@ -258,6 +310,7 @@ def _add_punches_check(conn: sqlite3.Connection) -> None:
     conn.execute(f"INSERT INTO career_statistics ({columns}) SELECT {columns} FROM career_statistics_old")
     conn.execute("DROP TABLE career_statistics_old")  # also drops its index
     conn.execute(_CAREER_STATS_INDEX)
+
 
 def _migrate(conn: sqlite3.Connection, version: int) -> None:
     """Upgrade an existing database, one version step at a time, in one transaction."""
@@ -287,7 +340,13 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         conn.execute(_RANKING_ENTRIES_SQL)
         conn.execute(_RANKING_BELTS_SQL)
         conn.execute(_RANKINGS_INDEX)
+    if version < 8:
+        conn.execute(_P4P_SQL)
+        conn.execute(_P4P_ENTRIES_SQL)
+        conn.execute(_P4P_BELTS_SQL)
+        conn.execute(_P4P_INDEX)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
 
 def _check_career_columns(conn: sqlite3.Connection) -> None:
     """Fail loudly if CAREER_STAT_FIELDS gained a field that the table does not have yet."""

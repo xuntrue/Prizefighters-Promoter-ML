@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QMainWindow, QTabWidget
 from api.PrizeFighterAPI import PrizefighterAPI
 from ui.tabs.add_fighters_tab import AddFightersTab
 from ui.tabs.edit_fighters_tab import EditFightersTab
+from ui.tabs.p4p_rankings_tab import P4PRankingsTab
 from ui.tabs.rankings_tab import RankingsTab
 from ui.tabs.schedule_bouts_tab import ScheduleBoutsTab
 from ui.tabs.settings_tab import SettingsTab
@@ -19,8 +20,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
         self.tabs.addTab(AddFightersTab(api), "Add Fighters")
         self.tabs.addTab(EditFightersTab(api), "Edit Fighters")
-        self.tabs.addTab(ScheduleBoutsTab(api), "Schedule Bouts")
         self.tabs.addTab(RankingsTab(api), "Rankings")
+        self.tabs.addTab(P4PRankingsTab(api), "P4P Rankings")
+        self.tabs.addTab(ScheduleBoutsTab(api), "Schedule Bouts")
         self.tabs.addTab(SettingsTab(api), "Settings")
         self.tabs.currentChanged.connect(self._on_tab_changed)
 

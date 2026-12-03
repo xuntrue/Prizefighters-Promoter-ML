@@ -24,26 +24,32 @@ def _with_label(row: sqlite3.Row) -> dict:
 def month_label(year: int, month: int) -> str:
     return f"{calendar.month_name[month]} {year}"
 
-def recording_overview(conn: sqlite3.Connection, today: date) -> dict:
-    """
-    Can rankings be recorded today, for which game month, and which divisions are done?
-    Rankings are recorded on a Monday or Friday, once per division per game month.
-    """
+def recording_period(today: date) -> dict:
+    """Which game month is it, and can rankings be recorded today (a Monday or Friday)?"""
     if not game_calendar.is_valid_game_date(today):
         return {
-            "open": False, "year": None, "month": None, "month_label": "", "divisions": [],
+            "open": False, "year": None, "month": None, "month_label": "",
             "message": f"The in-game date ({today.isoformat()}) is not a valid in-game date. Set a valid one in Settings.",
         }
     year, month, _, _ = game_calendar.game_date_parts(today)
-    label = month_label(year, month)
     is_open = today.weekday() in (game_calendar.MONDAY, game_calendar.FRIDAY)
     if is_open:
-        message = f"Recording rankings for {label} (in-game date: {today.strftime('%A %d %B %Y')})."
+        message = f"Recording rankings for {month_label(year, month)} (in-game date: {today.strftime('%A %d %B %Y')})."
     else:
         message = (
             f"Rankings can only be recorded on a Monday or Friday. "
             f"The in-game date is {today.strftime('%A %d %B %Y')}."
         )
+    return {"open": is_open, "year": year, "month": month, "month_label": month_label(year, month), "message": message}
+
+def recording_overview(conn: sqlite3.Connection, today: date) -> dict:
+    """Can rankings be recorded today, for which game month, and which divisions are done?
+
+    Rankings are recorded on a Monday or Friday, once per division per game month.
+    """
+    period = recording_period(today)
+    if period["year"] is None:
+        return {**period, "divisions": []}
     rows = conn.execute(
         """
         SELECT wc.weight_class_id, wc.name,
@@ -52,14 +58,12 @@ def recording_overview(conn: sqlite3.Connection, today: date) -> dict:
         FROM weight_classes wc
         ORDER BY wc.max_weight_lbs IS NULL, wc.max_weight_lbs
         """,
-        (year, month),
+        (period["year"], period["month"]),
     ).fetchall()
-    return {
-        "open": is_open, "message": message, "year": year, "month": month, "month_label": label,
-        "divisions": [{**dict(r), "recorded": bool(r["recorded"])} for r in rows],
-    }
+    return {**period, "divisions": [{**dict(r), "recorded": bool(r["recorded"])} for r in rows]}
 
 # --- CREATE ---
+
 def record_ranking(conn: sqlite3.Connection, weight_class_id: int, fighter_ids: list[int], today: date) -> int:
     """Save a division's ranking (best fighter first) for the current game month; returns ranking_id.
 
@@ -129,6 +133,30 @@ def record_ranking(conn: sqlite3.Connection, weight_class_id: int, fighter_ids: 
     return ranking_id
 
 # --- READ ---
+def get_previous_ranking(conn: sqlite3.Connection, weight_class_id: int) -> dict | None:
+    """The division's most recent snapshot (to copy forward), with each fighter's current status."""
+    header = conn.execute(
+        "SELECT ranking_id, game_year, game_month FROM rankings WHERE weight_class_id = ? "
+        "ORDER BY game_year DESC, game_month DESC LIMIT 1",
+        (weight_class_id,),
+    ).fetchone()
+    if header is None:
+        return None
+    entries = conn.execute(
+        """
+        SELECT e.rank, e.fighter_id, (f.retired_in_game_date IS NULL) AS is_active,
+               f.first_name || ' ' || f.last_name AS fighter_name
+        FROM ranking_entries e JOIN fighters f ON f.fighter_id = e.fighter_id
+        WHERE e.ranking_id = ? ORDER BY e.rank
+        """,
+        (header["ranking_id"],),
+    ).fetchall()
+    return {
+        "ranking_id": header["ranking_id"],
+        "month_label": month_label(header["game_year"], header["game_month"]),
+        "entries": [{**dict(e), "is_active": bool(e["is_active"])} for e in entries],
+    }
+
 def list_rankings(conn: sqlite3.Connection, weight_class_id: int | None = None) -> list[dict]:
     """Snapshot headers, newest month first (optionally for one division)."""
     where, params = ("", ()) if weight_class_id is None else (" WHERE r.weight_class_id = ?", (weight_class_id,))
@@ -136,7 +164,6 @@ def list_rankings(conn: sqlite3.Connection, weight_class_id: int | None = None) 
         _HEADER_SQL + where + " ORDER BY r.game_year DESC, r.game_month DESC, r.weight_class_id", params
     ).fetchall()
     return [_with_label(r) for r in rows]
-
 
 def get_ranking(conn: sqlite3.Connection, ranking_id: int) -> dict | None:
     """One snapshot with its entries (rank, fighter, record then, belts then)."""
@@ -166,30 +193,6 @@ def get_ranking(conn: sqlite3.Connection, ranking_id: int) -> dict | None:
         entry["belts"] = belts.get(entry["fighter_id"], [])
     result["entries"] = entries
     return result
-
-def get_previous_ranking(conn: sqlite3.Connection, weight_class_id: int) -> dict | None:
-    """The division's most recent snapshot (to copy forward), with each fighter's current status."""
-    header = conn.execute(
-        "SELECT ranking_id, game_year, game_month FROM rankings WHERE weight_class_id = ? "
-        "ORDER BY game_year DESC, game_month DESC LIMIT 1",
-        (weight_class_id,),
-    ).fetchone()
-    if header is None:
-        return None
-    entries = conn.execute(
-        """
-        SELECT e.rank, e.fighter_id, (f.retired_in_game_date IS NULL) AS is_active,
-               f.first_name || ' ' || f.last_name AS fighter_name
-        FROM ranking_entries e JOIN fighters f ON f.fighter_id = e.fighter_id
-        WHERE e.ranking_id = ? ORDER BY e.rank
-        """,
-        (header["ranking_id"],),
-    ).fetchall()
-    return {
-        "ranking_id": header["ranking_id"],
-        "month_label": month_label(header["game_year"], header["game_month"]),
-        "entries": [{**dict(e), "is_active": bool(e["is_active"])} for e in entries],
-    }
 
 def get_ranking_divisions(conn: sqlite3.Connection) -> list[dict]:
     """Every division that appears in the history (including deleted ones), under its latest name."""
