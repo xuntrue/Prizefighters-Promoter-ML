@@ -17,7 +17,7 @@ from .fighters import (
     age_years_months,
     format_fighter_name,
 )
-from .bouts import CHAMPIONSHIP_ROUNDS, ROUND_OPTIONS, NewBout
+from .bouts import CHAMPIONSHIP_ROUNDS, ROUND_OPTIONS, NewBout, comparison_stats
 from .career_statistics import CAREER_STAT_FIELDS, CareerStatistics
 from .p4p_rankings import MAX_P4P
 from .rankings import MAX_RANKED
@@ -45,7 +45,7 @@ __all__ = [
     "GAME_WEEKDAYS", "can_request_bout", "describe_game_date", "game_date_from_parts", "game_date_parts",
     "game_day_number", "game_dates_in_month", "is_bout_day", "is_valid_game_date", "next_game_date",
     "snap_forward", "NewBout", "ROUND_OPTIONS", "CHAMPIONSHIP_ROUNDS",
-    "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED", "MAX_P4P",
+    "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED", "MAX_P4P", "comparison_stats",
 ]
 
 logger = logging.getLogger(__name__)
@@ -101,21 +101,6 @@ class PrizefighterAPI:
     def delete_weight_class(self, weight_class_id: int) -> None:
         with self._connect() as conn:
             weight_classes.delete_weight_class(conn, weight_class_id)
-
-    # --- in-game date ------------------------------------------------------
-    def get_in_game_date(self) -> date:
-        with self._connect() as conn:
-            return game_state.get_in_game_date(conn)
-
-    def set_in_game_date(self, new_date: date) -> None:
-        """Only valid in-game dates are accepted (see game_calendar)."""
-        with self._connect() as conn:
-            game_state.set_in_game_date(conn, new_date)
-
-    def advance_in_game_date(self) -> date:
-        """Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it."""
-        with self._connect() as conn:
-            return game_state.advance_in_game_date(conn)
 
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:
@@ -313,3 +298,18 @@ class PrizefighterAPI:
     def delete_p4p_ranking(self, p4p_ranking_id: int) -> None:
         with self._connect() as conn:
             p4p_rankings.delete_p4p(conn, p4p_ranking_id)
+
+ # --- in-game date ------------------------------------------------------
+    def get_in_game_date(self) -> date:
+        with self._connect() as conn:
+            return game_state.get_in_game_date(conn)
+
+    def set_in_game_date(self, new_date: date) -> None:
+        """Only valid in-game dates are accepted (see game_calendar)."""
+        with self._connect() as conn:
+            game_state.set_in_game_date(conn, new_date)
+
+    def advance_in_game_date(self) -> date:
+        """Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it."""
+        with self._connect() as conn:
+            return game_state.advance_in_game_date(conn)

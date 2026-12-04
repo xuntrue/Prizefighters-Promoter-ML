@@ -1,3 +1,5 @@
+"""Schedule Bouts tab: pick a division, two fighters, a Saturday and the scheduled rounds."""
+
 from __future__ import annotations
 
 from datetime import date
@@ -8,6 +10,8 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -25,14 +29,19 @@ from api.PrizeFighterAPI import (
     ROUND_OPTIONS,
     NewBout,
     PrizefighterAPI,
+    comparison_stats,
     describe_game_date,
     format_fighter_name,
 )
 from ui.dialogs import confirm_warning
 
-BOUT_DATE_CHOICES = 26                            # how many upcoming Saturdays the date list offers
-DEFAULT_ROUNDS = 3                                # default number of rounds for a non-title bout 
+BOUT_DATE_CHOICES = 26   # how many upcoming Saturdays the date list offers
+DEFAULT_ROUNDS = 10
 STATUS_ROLE = int(Qt.ItemDataRole.UserRole) + 1   # extra item data: the bout's status
+EMPTY = "\u2014"
+RED_COLOR, BLUE_COLOR = "#d32f2f", "#1976d2"
+COMPARE_ROWS = ("age", "wins", "kos", "losses", "draws")   # the rows compared under the two corners
+
 
 class ScheduleBoutsTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -64,32 +73,30 @@ class ScheduleBoutsTab(QWidget):
         self.form_widget = QWidget()   # disabled whenever scheduling is closed
         form_layout = QVBoxLayout(self.form_widget)
         form_layout.setContentsMargins(0, 0, 0, 0)
-        form = QFormLayout()
-        form_layout.addLayout(form)
         outer.addWidget(self.form_widget)
 
+        # --- the bout itself ---
         self.weight_class = QComboBox()
         self.weight_class.setPlaceholderText("Select a weight class")
-        self.red = QComboBox()
-        self.red.setPlaceholderText("Select the red corner")
-        self.blue = QComboBox()
-        self.blue.setPlaceholderText("Select the blue corner")
         self.bout_date = QComboBox()
         self.bout_date.setPlaceholderText("Select a Saturday")
         self.rounds = QComboBox()
         for n in ROUND_OPTIONS:
             self.rounds.addItem(str(n), n)
+        form = QFormLayout()
+        form.addRow("Weight class", self.weight_class)
+        form.addRow("Date", self.bout_date)
+        form.addRow("Scheduled rounds", self.rounds)
+        form_layout.addLayout(form)
+
+        # --- the two corners side by side, with their stats underneath ---
+        form_layout.addLayout(self._build_corners_grid())
+
         self.championship = QCheckBox("Championship bout")
         self.title_info = QLabel("")
         self.title_info.setWordWrap(True)
-
-        form.addRow("Weight class", self.weight_class)
-        form.addRow("Red corner", self.red)
-        form.addRow("Blue corner", self.blue)
-        form.addRow("Date", self.bout_date)
-        form.addRow("Scheduled rounds", self.rounds)
-        form.addRow("", self.championship)
-        form.addRow("", self.title_info)
+        form_layout.addWidget(self.championship)
+        form_layout.addWidget(self.title_info)
 
         buttons = QHBoxLayout()
         self.clear_button = QPushButton("Clear")
@@ -105,6 +112,44 @@ class ScheduleBoutsTab(QWidget):
         outer.addWidget(self.message_label)   # outside form_widget so it is never greyed out
         outer.addStretch()
         return box
+
+    def _build_corners_grid(self) -> QGridLayout:
+        """Red on the left, blue on the right: pickers on top, comparable stats below."""
+        self.red = QComboBox()
+        self.red.setPlaceholderText("Select the red corner")
+        self.blue = QComboBox()
+        self.blue.setPlaceholderText("Select the blue corner")
+        for combo in (self.red, self.blue):   # long names must not stretch the column
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(14)
+
+        red_heading = QLabel("RED CORNER")
+        red_heading.setStyleSheet(f"color: {RED_COLOR}; font-weight: bold;")
+        blue_heading = QLabel("BLUE CORNER")
+        blue_heading.setStyleSheet(f"color: {BLUE_COLOR}; font-weight: bold;")
+
+        grid = QGridLayout()
+        grid.addWidget(red_heading, 0, 0)
+        grid.addWidget(blue_heading, 0, 1)
+        grid.addWidget(self.red, 1, 0)
+        grid.addWidget(self.blue, 1, 1)
+
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        divider.setFrameShadow(QFrame.Shadow.Sunken)
+        grid.addWidget(divider, 2, 0, 1, 2)
+
+        # one label per stat per corner, laid out so each stat sits on the same row for both fighters
+        self._red_stats: dict[str, QLabel] = {}
+        self._blue_stats: dict[str, QLabel] = {}
+        for row, key in enumerate(COMPARE_ROWS, start=3):
+            for column, stats in enumerate((self._red_stats, self._blue_stats)):
+                label = QLabel()
+                stats[key] = label
+                grid.addWidget(label, row, column)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        return grid
 
     # ------------------------------------------------------------------ #
     # Right side: pending bouts
@@ -150,7 +195,7 @@ class ScheduleBoutsTab(QWidget):
         self.cancel_bout_button.clicked.connect(self._cancel_bout)
 
     def refresh(self) -> None:
-        """ Reload everything that can change elsewhere (called when this tab is shown) """
+        """Reload everything that can change elsewhere (called when this tab is shown)."""
         is_open, message = self.api.get_scheduling_status()
         self.banner.setText(message)
         self.form_widget.setEnabled(is_open)
@@ -185,19 +230,19 @@ class ScheduleBoutsTab(QWidget):
 
     @staticmethod
     def _display_name(fighter: dict) -> str:
-        #name = format_fighter_name(fighter["first_name"], fighter["last_name"], fighter["nickname"], fighter["nickname_placement"])
-        name = f"{fighter["first_name"]} {fighter["last_name"]}"
+        #name = format_fighter_namefighter["first_name"], fighter["last_name"], fighter["nickname"], fighter["nickname_placement"])
+        name = f"{fighter['first_name']} {fighter['last_name']}"
         return name
+        
 
     def _fill_corner(self, combo: QComboBox, keep_id: int | None, exclude_id: int | None) -> None:
-        """ List the division's fighters, leaving out the one in the other corner """
+        """List the division's fighters, leaving out the one in the other corner."""
         combo.blockSignals(True)
         combo.clear()
         for f in self._eligible:
             if f["fighter_id"] == exclude_id:
                 continue
-            #label = f"{self._display_name(f)}  (#{f['fighter_id']})  {f['wins']}-{f['losses']}-{f['draws']}"
-            label = f"{self._display_name(f)}"
+            label = f"{self._display_name(f)}"  #{f['fighter_id']})"
             combo.addItem(label, f["fighter_id"])
         combo.setCurrentIndex(combo.findData(keep_id) if keep_id is not None else -1)
         combo.blockSignals(False)
@@ -212,13 +257,44 @@ class ScheduleBoutsTab(QWidget):
         blue_id = self.blue.currentData() if keep_corners else None
         self._fill_corner(self.red, red_id, blue_id)
         self._fill_corner(self.blue, blue_id, red_id)
+        self._update_comparison()
         self._update_championship()
 
     def _on_corner_changed(self, *_args) -> None:
         red_id, blue_id = self.red.currentData(), self.blue.currentData()
         self._fill_corner(self.red, red_id, blue_id)
         self._fill_corner(self.blue, blue_id, red_id)
+        self._update_comparison()
         self._update_championship()
+
+    def _update_comparison(self) -> None:
+        """Fill the stats under each corner for the chosen fighters (as of the in-game date)."""
+        today = self.api.get_in_game_date()
+        for combo, labels in ((self.red, self._red_stats), (self.blue, self._blue_stats)):
+            fighter_id = combo.currentData()
+            fighter = next((f for f in self._eligible if f["fighter_id"] == fighter_id), None)
+            texts = self._comparison_texts(comparison_stats(fighter, today) if fighter else None)
+            for key, label in labels.items():
+                label.setText(texts[key])
+
+    @staticmethod
+    def _comparison_texts(stats: dict | None) -> dict[str, str]:
+        if stats is None:
+            return {
+                "age": f"Age: {EMPTY}", "wins": f"Wins: {EMPTY}", "kos": f"Knockouts: {EMPTY}",
+                "losses": f"Losses: {EMPTY}", "draws": f"Draws: {EMPTY}",
+            }
+
+        def plural(n: int, word: str) -> str:
+            return f"{n} {word}{'' if n == 1 else 's'}"
+
+        return {
+            "age": f"Age: {plural(stats['age_years'], 'year')}, {plural(stats['age_months'], 'month')}",
+            "wins": f"Wins: {stats['wins']}",
+            "kos": f"Knockouts: {stats['ko_wins']} ({stats['ko_pct']}%)",
+            "losses": f"Losses: {stats['losses']}",
+            "draws": f"Draws: {stats['draws']}",
+        }
 
     def _update_championship(self) -> None:
         class_id = self.weight_class.currentData()
@@ -298,7 +374,7 @@ class ScheduleBoutsTab(QWidget):
         )
 
     def _reset_corners(self) -> None:
-        """ After scheduling, keep the division/date for the next bout but clear the fighters """
+        """After scheduling, keep the division/date for the next bout but clear the fighters."""
         self.championship.setChecked(False)
         self._on_weight_class_changed()
 
@@ -314,8 +390,8 @@ class ScheduleBoutsTab(QWidget):
             cells = [
                 date.fromisoformat(b["bout_date"]).strftime("%d %b %Y"),
                 b["weight_class"],
-                f"{b['red_name']} (#{b['red_fighter_id']})",
-                f"{b['blue_name']} (#{b['blue_fighter_id']})",
+                f"{b['red_name']}", #(#{b['red_fighter_id']})",
+                f"{b['blue_name']}", #(#{b['blue_fighter_id']})",
                 str(b["scheduled_rounds"]),
                 "Yes" if b["is_championship"] else "",
                 b["status"].capitalize(),
