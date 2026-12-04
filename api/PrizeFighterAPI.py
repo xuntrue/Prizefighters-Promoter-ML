@@ -50,6 +50,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+
 class PrizefighterAPI:
     def __init__(self, data_dir: Path = database.DATA_DIR) -> None:
         self.data_dir = Path(data_dir)
@@ -255,6 +256,11 @@ class PrizefighterAPI:
         """Whether rankings can be recorded today, for which game month, and which divisions are done."""
         with self._connect() as conn:
             return rankings.recording_overview(conn, game_state.get_in_game_date(conn))
+
+    def get_ranking_eligible_fighters(self, weight_class_id: int) -> list[dict]:
+        """Active fighters whose current weight is within the division's limits."""
+        with self._connect() as conn:
+            return rankings.eligible_fighters(conn, weight_class_id)
 
     def get_previous_ranking(self, weight_class_id: int) -> dict | None:
         with self._connect() as conn:

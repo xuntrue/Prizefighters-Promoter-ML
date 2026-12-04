@@ -4,7 +4,7 @@ from datetime import date
 import calendar
 import sqlite3
 
-from . import champions, game_calendar
+from . import champions, game_calendar, weight_classes
 
 MAX_RANKED = 10
 
@@ -16,16 +16,11 @@ _HEADER_SQL = """
     FROM rankings r LEFT JOIN fighters f ON f.fighter_id = r.champion_fighter_id
 """
 
-def _with_label(row: sqlite3.Row) -> dict:
-    d = dict(row)
-    d["month_label"] = month_label(d["game_year"], d["game_month"])
-    return d
-
 def month_label(year: int, month: int) -> str:
     return f"{calendar.month_name[month]} {year}"
 
 def recording_period(today: date) -> dict:
-    """Which game month is it, and can rankings be recorded today (a Monday or Friday)?"""
+    """ Which game month is it, and can rankings be recorded today (a Monday or Friday)? """
     if not game_calendar.is_valid_game_date(today):
         return {
             "open": False, "year": None, "month": None, "month_label": "",
@@ -62,8 +57,51 @@ def recording_overview(conn: sqlite3.Connection, today: date) -> dict:
     ).fetchall()
     return {**period, "divisions": [{**dict(r), "recorded": bool(r["recorded"])} for r in rows]}
 
-# --- CREATE ---
+def division_limits(conn: sqlite3.Connection, weight_class_id: int) -> tuple[int, int | None] | None:
+    """(lowest, highest) weight in lbs for a division; highest is None for the open-ended one."""
+    for wc in weight_classes.list_weight_classes(conn):
+        if wc["weight_class_id"] == weight_class_id:
+            return wc["min_weight_lbs"], wc["max_weight_lbs"]
+    return None
 
+
+def _within(weight_lbs: int, limits: tuple[int, int | None]) -> bool:
+    low, high = limits
+    return weight_lbs >= low and (high is None or weight_lbs <= high)
+
+
+def _span(limits: tuple[int, int | None]) -> str:
+    low, high = limits
+    return f"{low}+ lbs" if high is None else f"{low}-{high} lbs"
+
+def _with_label(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    d["month_label"] = month_label(d["game_year"], d["game_month"])
+    return d
+
+def eligible_fighters(conn: sqlite3.Connection, weight_class_id: int) -> list[dict]:
+    """Active fighters whose CURRENT weight is within the division's limits (who can be ranked there)."""
+    limits = division_limits(conn, weight_class_id)
+    if limits is None:
+        return []
+    low, high = limits
+    rows = conn.execute(
+        """
+        SELECT f.fighter_id, f.first_name, f.last_name, f.nickname, f.nickname_placement, f.weight_lbs,
+               wc.name AS weight_class,
+               COALESCE(r.wins, 0) AS wins, COALESCE(r.ko_wins, 0) AS ko_wins,
+               COALESCE(r.losses, 0) AS losses, COALESCE(r.draws, 0) AS draws
+        FROM fighters f
+        JOIN weight_classes wc ON wc.weight_class_id = f.weight_class_id
+        LEFT JOIN records r ON r.fighter_id = f.fighter_id
+        WHERE f.retired_in_game_date IS NULL AND f.weight_lbs >= ? AND (? IS NULL OR f.weight_lbs <= ?)
+        ORDER BY f.last_name COLLATE NOCASE, f.first_name COLLATE NOCASE
+        """,
+        (low, high, high),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+# --- CREATE ---
 def record_ranking(conn: sqlite3.Connection, weight_class_id: int, fighter_ids: list[int], today: date) -> int:
     """Save a division's ranking (best fighter first) for the current game month; returns ranking_id.
 
@@ -92,14 +130,21 @@ def record_ranking(conn: sqlite3.Connection, weight_class_id: int, fighter_ids: 
         errors.append(f"Only the top {MAX_RANKED} are tracked ({len(fighter_ids)} given).")
     if len(set(fighter_ids)) != len(fighter_ids):
         errors.append("A fighter can only appear once in a ranking.")
+    limits = division_limits(conn, weight_class_id)
     for fighter_id in dict.fromkeys(fighter_ids):
         row = conn.execute(
-            "SELECT first_name, last_name, retired_in_game_date FROM fighters WHERE fighter_id = ?", (fighter_id,)
+            "SELECT first_name, last_name, retired_in_game_date, weight_lbs FROM fighters WHERE fighter_id = ?",
+            (fighter_id,),
         ).fetchone()
         if row is None:
             errors.append(f"Fighter #{fighter_id} does not exist.")
         elif row["retired_in_game_date"]:
             errors.append(f"{row['first_name']} {row['last_name']} (#{fighter_id}) is retired.")
+        elif limits is not None and not _within(row["weight_lbs"], limits):
+            errors.append(
+                f"{row['first_name']} {row['last_name']} (#{fighter_id}) weighs {row['weight_lbs']} lbs, "
+                f"outside the {division['name']} limits ({_span(limits)})."
+            )
     if errors:
         raise ValueError("\n".join(errors))
 
@@ -134,7 +179,7 @@ def record_ranking(conn: sqlite3.Connection, weight_class_id: int, fighter_ids: 
 
 # --- READ ---
 def get_previous_ranking(conn: sqlite3.Connection, weight_class_id: int) -> dict | None:
-    """The division's most recent snapshot (to copy forward), with each fighter's current status."""
+    """ The division's most recent snapshot (to copy forward), with each fighter's current status """
     header = conn.execute(
         "SELECT ranking_id, game_year, game_month FROM rankings WHERE weight_class_id = ? "
         "ORDER BY game_year DESC, game_month DESC LIMIT 1",
@@ -144,17 +189,22 @@ def get_previous_ranking(conn: sqlite3.Connection, weight_class_id: int) -> dict
         return None
     entries = conn.execute(
         """
-        SELECT e.rank, e.fighter_id, (f.retired_in_game_date IS NULL) AS is_active,
+        SELECT e.rank, e.fighter_id, (f.retired_in_game_date IS NULL) AS is_active, f.weight_lbs,
                f.first_name || ' ' || f.last_name AS fighter_name
         FROM ranking_entries e JOIN fighters f ON f.fighter_id = e.fighter_id
         WHERE e.ranking_id = ? ORDER BY e.rank
         """,
         (header["ranking_id"],),
     ).fetchall()
+    limits = division_limits(conn, weight_class_id)
     return {
         "ranking_id": header["ranking_id"],
         "month_label": month_label(header["game_year"], header["game_month"]),
-        "entries": [{**dict(e), "is_active": bool(e["is_active"])} for e in entries],
+        "entries": [
+            {**dict(e), "is_active": bool(e["is_active"]),
+             "in_division": limits is None or _within(e["weight_lbs"], limits)}   # weight still in range?
+            for e in entries
+        ],
     }
 
 def list_rankings(conn: sqlite3.Connection, weight_class_id: int | None = None) -> list[dict]:

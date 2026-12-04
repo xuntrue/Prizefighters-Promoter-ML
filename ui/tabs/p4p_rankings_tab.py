@@ -155,8 +155,7 @@ class P4PRankingsTab(QWidget):
         self.work_widget.setEnabled(editable)
         if self._recorded:
             self.info_label.setText(
-                f"The pound-for-pound ranking for {self._month_label} is already recorded: "
-                f"see the history on the right."
+                f"The pound-for-pound ranking for {self._month_label} is already recorded: see the history on the right."
             )
         elif not overview["open"]:
             self.info_label.setText("")
@@ -221,8 +220,9 @@ class P4PRankingsTab(QWidget):
         for f in sorted(self._active, key=lambda f: (f["last_name"].casefold(), f["first_name"].casefold())):
             if f["fighter_id"] in ranked:
                 continue
-            name = format_fighter_name(f["first_name"], f["last_name"], f["nickname"], f["nickname_placement"])
-            label = f"{name}  (#{f['fighter_id']})  {f['weight_class']}  {record_text(f['wins'], f['ko_wins'], f['losses'], f['draws'])}"
+            # name = format_fighter_name(f["first_name"], f["last_name"], f["nickname"], f["nickname_placement"])
+            name = f"{f['first_name']} {f['last_name']}"
+            label = f"{name} {f['weight_class']}  {record_text(f['wins'], f['ko_wins'], f['losses'], f['draws'])}"
             self.add_combo.addItem(label, f["fighter_id"])
         self.add_combo.setCurrentIndex(-1)
         self.add_combo.blockSignals(False)
@@ -303,7 +303,7 @@ class P4PRankingsTab(QWidget):
         for r, e in enumerate(ranking["entries"]):
             cells = [
                 str(e["rank"]),
-                f"{e['fighter_name']}  (#{e['fighter_id']})",
+                f"{e['fighter_name']}",  #(#{e['fighter_id']})",
                 e["weight_class_name"],
                 record_text(e["wins"], e["ko_wins"], e["losses"], e["draws"]),
                 ", ".join(e["belts"]),

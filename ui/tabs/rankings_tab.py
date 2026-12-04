@@ -32,7 +32,8 @@ class RankingsTab(QWidget):
         self._recorded: dict[int, bool] = {}      # division id -> already recorded this game month?
         self._division_names: dict[int, str] = {}
         self._month_label = ""
-        self._active: list[dict] = []             # every active fighter (for the 'add' picker)
+        self._limits: dict[int, dict] = {}        # division id -> weight limits
+        self._eligible: list[dict] = []           # fighters within the chosen division's weight limits
 
         layout = QHBoxLayout(self)
         layout.addWidget(self._build_record_panel(), 1)
@@ -92,7 +93,7 @@ class RankingsTab(QWidget):
         self.add_combo = QComboBox()
         self.add_combo.setEditable(True)
         self.add_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.add_combo.lineEdit().setPlaceholderText("Type a name to find a fighter")
+        self.add_combo.lineEdit().setPlaceholderText("Type a name (fighters within this division's weight limits)")
         completer = self.add_combo.completer()
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -175,18 +176,17 @@ class RankingsTab(QWidget):
         self._division_names = {d["weight_class_id"]: d["name"] for d in overview["divisions"]}
         self.division.blockSignals(True)
         self.division.clear()
+        self._limits = {w["weight_class_id"]: w for w in self.api.get_weight_classes()}
         for d in overview["divisions"]:
             suffix = "  (recorded)" if d["recorded"] else ""
-            self.division.addItem(f"{d['name']}{suffix}", d["weight_class_id"])
+            self.division.addItem(f"{d['name']} ({self._span(d['weight_class_id'])}){suffix}", d["weight_class_id"])
         self.division.setCurrentIndex(self.division.findData(keep) if keep is not None else -1)
         self.division.blockSignals(False)
 
-        self._active = self.api.list_fighters(active_only=True)
-        active_ids = {f["fighter_id"] for f in self._active}
-        if self.division.currentData() is None:
-            self._order = []
-        else:
-            self._order = [fid for fid in self._order if fid in active_ids]   # drop anyone who retired
+        self._load_eligible()
+        eligible_ids = {f["fighter_id"] for f in self._eligible}
+        # drop anyone who retired or whose weight has moved out of this division since
+        self._order = [fid for fid in self._order if fid in eligible_ids]
         self._update_division_state()
         self._render()
 
@@ -209,7 +209,17 @@ class RankingsTab(QWidget):
         else:
             self.work_widget.setEnabled(True)
 
+    def _span(self, weight_class_id: int) -> str:
+        wc = self._limits[weight_class_id]
+        return f"{wc['min_weight_lbs']}+ lbs" if wc["max_weight_lbs"] is None else f"{wc['min_weight_lbs']}-{wc['max_weight_lbs']} lbs"
+
+    def _load_eligible(self) -> None:
+        """Only fighters whose current weight is within the chosen division's limits can be ranked in it."""
+        class_id = self.division.currentData()
+        self._eligible = self.api.get_ranking_eligible_fighters(class_id) if class_id is not None else []
+
     def _on_division_changed(self, *_args) -> None:
+        self._load_eligible()
         self._update_division_state()
         self._load_previous()
 
@@ -223,11 +233,14 @@ class RankingsTab(QWidget):
             if previous is None:
                 note = "No earlier ranking for this division: add fighters from the list below."
             else:
-                self._order = [e["fighter_id"] for e in previous["entries"] if e["is_active"]]
+                self._order = [e["fighter_id"] for e in previous["entries"] if e["is_active"] and e["in_division"]]
                 note = f"Copied from {previous['month_label']}. Reorder, remove or add fighters, then record."
                 retired = [e["fighter_name"] for e in previous["entries"] if not e["is_active"]]
+                moved = [e["fighter_name"] for e in previous["entries"] if e["is_active"] and not e["in_division"]]
                 if retired:
                     note += f" Left out (retired): {', '.join(retired)}."
+                if moved:
+                    note += f" Left out (weight now outside this division): {', '.join(moved)}."
         if note:
             self.info_label.setText(note)
         self._render()
@@ -241,11 +254,12 @@ class RankingsTab(QWidget):
         self.working.setRowCount(len(self._order))
         for r, fighter_id in enumerate(self._order):
             f = self.api.get_fighter(fighter_id)
-            name = format_fighter_name(f["first_name"], f["last_name"], f["nickname"], f["nickname_placement"])
+            #name = format_fighter_name(f["first_name"], f["last_name"], f["nickname"], f["nickname_placement"])
+            name = f"{f["first_name"]} {f["last_name"]}"
             belts = ", ".join(b["weight_class"] for b in self.api.get_belts_held(fighter_id))
             cells = [
                 str(r + 1),
-                f"{name}  (#{fighter_id})",
+                f"{name}",  #(#{fighter_id})",
                 _record_text(f["wins"], f["ko_wins"], f["losses"], f["draws"]),
                 belts,
             ]
@@ -260,15 +274,17 @@ class RankingsTab(QWidget):
         self._fill_add_combo()
 
     def _fill_add_combo(self) -> None:
-        """Offer every active fighter who isn't ranked yet (champions may be ranked above their own division)."""
+        """ Offer the fighters within this division's weight limits who aren't ranked yet """
         ranked = set(self._order)
         self.add_combo.blockSignals(True)
         self.add_combo.clear()
-        for f in sorted(self._active, key=lambda f: (f["last_name"].casefold(), f["first_name"].casefold())):
+        for f in self._eligible:   # already sorted by name
             if f["fighter_id"] in ranked:
                 continue
-            name = format_fighter_name(f["first_name"], f["last_name"], f["nickname"], f["nickname_placement"])
-            label = f"{name}  (#{f['fighter_id']})  {f['weight_class']}  {_record_text(f['wins'], f['ko_wins'], f['losses'], f['draws'])}"
+            #name = format_fighter_name(f["first_name"], f["last_name"], f["nickname"], f["nickname_placement"])
+            name = f"{f["first_name"]} {f["last_name"]}"
+            #label = f"{name}  (#{f['fighter_id']})  {f['weight_lbs']} lbs  {_record_text(f['wins'], f['ko_wins'], f['losses'], f['draws'])}"
+            label = f"{name}  {f['weight_lbs']} lbs  {_record_text(f['wins'], f['ko_wins'], f['losses'], f['draws'])}"
             self.add_combo.addItem(label, f["fighter_id"])
         self.add_combo.setCurrentIndex(-1)
         self.add_combo.blockSignals(False)
@@ -373,7 +389,7 @@ class RankingsTab(QWidget):
         for r, e in enumerate(ranking["entries"]):
             cells = [
                 str(e["rank"]),
-                f"{e['fighter_name']}  (#{e['fighter_id']})",
+                f"{e['fighter_name']}",  #(#{e['fighter_id']})",
                 _record_text(e["wins"], e["ko_wins"], e["losses"], e["draws"]),
                 ", ".join(e["belts"]),
             ]

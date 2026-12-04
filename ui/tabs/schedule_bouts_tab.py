@@ -185,9 +185,9 @@ class ScheduleBoutsTab(QWidget):
 
     @staticmethod
     def _display_name(fighter: dict) -> str:
-        return format_fighter_name(
-            fighter["first_name"], fighter["last_name"], fighter["nickname"], fighter["nickname_placement"]
-        )
+        #name = format_fighter_name(fighter["first_name"], fighter["last_name"], fighter["nickname"], fighter["nickname_placement"])
+        name = f"{fighter["first_name"]} {fighter["last_name"]}"
+        return name
 
     def _fill_corner(self, combo: QComboBox, keep_id: int | None, exclude_id: int | None) -> None:
         """ List the division's fighters, leaving out the one in the other corner """
@@ -196,7 +196,8 @@ class ScheduleBoutsTab(QWidget):
         for f in self._eligible:
             if f["fighter_id"] == exclude_id:
                 continue
-            label = f"{self._display_name(f)}  (#{f['fighter_id']})  {f['wins']}-{f['losses']}-{f['draws']}"
+            #label = f"{self._display_name(f)}  (#{f['fighter_id']})  {f['wins']}-{f['losses']}-{f['draws']}"
+            label = f"{self._display_name(f)}"
             combo.addItem(label, f["fighter_id"])
         combo.setCurrentIndex(combo.findData(keep_id) if keep_id is not None else -1)
         combo.blockSignals(False)
