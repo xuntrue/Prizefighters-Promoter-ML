@@ -1,0 +1,9 @@
+Recall that a fight goes through the states: scheduled, evented, pre-fight data, and post-fight data. After having a number of scheduled, our next step is to assemble boxing cards.
+
+We first select a date, and see all scheduled bouts on that selected date ordered by rounds scheduled. We then assign each bouts into the following categories: MAIN, COMAIN, UNDERCARD, PRELIMINARY. Evented bouts will be set in that order, then within each category we will manually sort the order of those bouts in the same category. MAIN and COMAIN may only have 1 bout each, the rest can have as many bouts assigned to them as possible. 
+
+The UI, we will have a left panel of the scheduled bouts, a right panel of the evented bouts who have been assigned a category and are in the desired order, and in between the two panels we have the following buttons: {"Main ->", "Co-main ->", "Undercard ->", "Preliminary ->", "<- Remove"} which is how we move bouts between the two panels. Only the selected/clicked on bout will be affected by the button.
+
+A card must have at least one MAIN bout. 
+
+Recall that we have CAREER_STATS, and an attribute called 'fans'. 

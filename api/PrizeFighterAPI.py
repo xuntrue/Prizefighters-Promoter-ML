@@ -1,10 +1,12 @@
+"""The single entry point the UI talks to. The UI never touches sqlite3 directly."""
+
 from __future__ import annotations
+
+import logging
 from datetime import date
 from pathlib import Path
 
-import logging
-
-from . import bouts, career_statistics, champions, countries, database, fighters, game_calendar, game_state, p4p_rankings, rankings, records, weight_classes
+from . import arenas, bouts, career_statistics, champions, countries, database, fighters, game_calendar, game_state, p4p_rankings, rankings, records, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -56,11 +58,13 @@ class PrizefighterAPI:
         self.data_dir = Path(data_dir)
         self._db_path = self.data_dir / database.DB_FILENAME
         self._countries_csv = self.data_dir / countries.COUNTRIES_FILE
+        self._arenas_csv = self.data_dir / arenas.ARENAS_FILE
         self._flags_dir = self.data_dir / countries.FLAGS_DIR
 
         database.initialize(self._db_path)
         with self._connect() as conn:
             countries.sync_countries(conn, self._countries_csv)
+            arenas.sync_arenas(conn, self._arenas_csv)   # needs the countries above
             codes = [c["a2"] for c in countries.list_countries(conn)]
 
         missing = countries.missing_flags(self._flags_dir, codes)
@@ -80,6 +84,16 @@ class PrizefighterAPI:
 
     def get_flag_path(self, code: str) -> Path | None:
         return countries.flag_path(self._flags_dir, code)
+
+    # --- arenas ------------------------------------------------------------
+    def get_arenas(self, country: str | None = None) -> list[dict]:
+        """All arenas by name, or only those in one country (A-2 code)."""
+        with self._connect() as conn:
+            return arenas.list_arenas(conn, country)
+
+    def get_arena(self, arena_id: int) -> dict | None:
+        with self._connect() as conn:
+            return arenas.get_arena(conn, arena_id)
 
     # --- weight classes ----------------------------------------------------
     def get_weight_classes(self) -> list[dict]:
@@ -101,6 +115,21 @@ class PrizefighterAPI:
     def delete_weight_class(self, weight_class_id: int) -> None:
         with self._connect() as conn:
             weight_classes.delete_weight_class(conn, weight_class_id)
+
+    # --- in-game date ------------------------------------------------------
+    def get_in_game_date(self) -> date:
+        with self._connect() as conn:
+            return game_state.get_in_game_date(conn)
+
+    def set_in_game_date(self, new_date: date) -> None:
+        """Only valid in-game dates are accepted (see game_calendar)."""
+        with self._connect() as conn:
+            game_state.set_in_game_date(conn, new_date)
+
+    def advance_in_game_date(self) -> date:
+        """Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it."""
+        with self._connect() as conn:
+            return game_state.advance_in_game_date(conn)
 
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:
@@ -298,18 +327,3 @@ class PrizefighterAPI:
     def delete_p4p_ranking(self, p4p_ranking_id: int) -> None:
         with self._connect() as conn:
             p4p_rankings.delete_p4p(conn, p4p_ranking_id)
-
- # --- in-game date ------------------------------------------------------
-    def get_in_game_date(self) -> date:
-        with self._connect() as conn:
-            return game_state.get_in_game_date(conn)
-
-    def set_in_game_date(self, new_date: date) -> None:
-        """Only valid in-game dates are accepted (see game_calendar)."""
-        with self._connect() as conn:
-            game_state.set_in_game_date(conn, new_date)
-
-    def advance_in_game_date(self) -> date:
-        """Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it."""
-        with self._connect() as conn:
-            return game_state.advance_in_game_date(conn)

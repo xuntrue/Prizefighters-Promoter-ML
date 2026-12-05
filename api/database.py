@@ -1,10 +1,10 @@
 from __future__ import annotations
-
-import sqlite3
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Iterator
+
+import sqlite3
 
 from .career_statistics import CAREER_STAT_FIELDS
 from .game_calendar import snap_forward
@@ -22,7 +22,8 @@ DB_FILENAME = "prizefighters.db"
 #   6: career_statistics gains CHECK (punches_landed <= punches_thrown)
 #   7: + rankings, ranking_entries, ranking_entry_belts
 #   8: + p4p_rankings, p4p_ranking_entries, p4p_entry_belts
-SCHEMA_VERSION = 8
+#   9: + arenas
+SCHEMA_VERSION = 9
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -181,6 +182,20 @@ CREATE TABLE IF NOT EXISTS p4p_entry_belts (
 """
 _P4P_INDEX = "CREATE INDEX IF NOT EXISTS idx_p4p_entries_fighter ON p4p_ranking_entries (fighter_id)"
 
+# Venues for boxing cards. Filled from data/arenas.csv at startup (see api/arenas.py); arena_id is
+# the id used in that file, not an autoincrement, so cards can refer to it reliably.
+_ARENAS_SQL = """
+CREATE TABLE IF NOT EXISTS arenas (
+    arena_id   INTEGER PRIMARY KEY,
+    arena_name TEXT NOT NULL,
+    country    TEXT NOT NULL REFERENCES countries (a2),
+    city       TEXT NOT NULL,
+    capacity   INTEGER NOT NULL CHECK (capacity > 0),
+    founded    INTEGER NOT NULL CHECK (founded BETWEEN 1000 AND 2100)    -- year
+)
+"""
+_ARENAS_INDEX = "CREATE INDEX IF NOT EXISTS idx_arenas_country ON arenas (country)"
+
 # Full, current schema: used only for brand-new databases.
 SCHEMA = f"""
 -- One row only (id is pinned to 1): the simulation's own calendar.
@@ -251,6 +266,10 @@ CREATE TABLE IF NOT EXISTS fighters (
 {_P4P_BELTS_SQL};
 
 {_P4P_INDEX};
+
+{_ARENAS_SQL};
+
+{_ARENAS_INDEX};
 
 PRAGMA user_version = {SCHEMA_VERSION};
 """
@@ -345,6 +364,9 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         conn.execute(_P4P_ENTRIES_SQL)
         conn.execute(_P4P_BELTS_SQL)
         conn.execute(_P4P_INDEX)
+    if version < 9:
+        conn.execute(_ARENAS_SQL)   # filled from arenas.csv right after startup
+        conn.execute(_ARENAS_INDEX)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -357,6 +379,7 @@ def _check_career_columns(conn: sqlite3.Connection) -> None:
             f"career_statistics is missing column(s) {', '.join(missing)}. "
             "A new statistic needs a migration step in api/database.py."
         )
+
 
 def initialize(db_path: Path) -> None:
     """Create the .db file, schema and seed rows if they do not exist yet."""
