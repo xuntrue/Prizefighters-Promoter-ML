@@ -23,9 +23,11 @@ DB_FILENAME = "prizefighters.db"
 #   7: + rankings, ranking_entries, ranking_entry_belts
 #   8: + p4p_rankings, p4p_ranking_entries, p4p_entry_belts
 #   9: + arenas
-SCHEMA_VERSION = 9
+#   10: + cards, card_bouts
+SCHEMA_VERSION = 10
 
-# Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
+# Added to fighters by migration 3. The same text is used when creating a fresh
+# database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
 _RETIRED_REAL_COLUMN = (
     "retired_real_date TEXT "
@@ -196,6 +198,34 @@ CREATE TABLE IF NOT EXISTS arenas (
 """
 _ARENAS_INDEX = "CREATE INDEX IF NOT EXISTS idx_arenas_country ON arenas (country)"
 
+# A boxing card: one event per in-game Saturday, at one arena. Its bouts are 'evented'.
+_CARDS_SQL = """
+CREATE TABLE IF NOT EXISTS cards (
+    card_id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_date            TEXT NOT NULL UNIQUE,          -- the in-game Saturday
+    headline             TEXT NOT NULL,                 -- e.g. 'Smith vs Jones 2', made from the main event
+    slogan               TEXT,                          -- optional billing, e.g. 'Rumble in the Jungle'
+    arena_id             INTEGER NOT NULL REFERENCES arenas (arena_id),
+    created_in_game_date TEXT NOT NULL,
+    created_real_date    TEXT NOT NULL
+)
+"""
+_CARD_BOUTS_SQL = """
+CREATE TABLE IF NOT EXISTS card_bouts (
+    card_id       INTEGER NOT NULL REFERENCES cards (card_id) ON DELETE CASCADE,
+    bout_id       INTEGER NOT NULL UNIQUE REFERENCES bouts (bout_id),   -- a bout is on at most one card
+    category      TEXT NOT NULL CHECK (category IN ('MAIN', 'COMAIN', 'UNDERCARD', 'PRELIMINARY')),
+    card_position INTEGER NOT NULL CHECK (card_position >= 1),          -- running order, 1 = main event
+    PRIMARY KEY (card_id, bout_id),
+    UNIQUE (card_id, card_position)
+)
+"""
+_CARD_INDEXES = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_card_one_main ON card_bouts (card_id) WHERE category = 'MAIN'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_card_one_comain ON card_bouts (card_id) WHERE category = 'COMAIN'",
+)
+_CARD_INDEXES_SQL = ";\n".join(_CARD_INDEXES)
+
 # Full, current schema: used only for brand-new databases.
 SCHEMA = f"""
 -- One row only (id is pinned to 1): the simulation's own calendar.
@@ -271,6 +301,12 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_ARENAS_INDEX};
 
+{_CARDS_SQL};
+
+{_CARD_BOUTS_SQL};
+
+{_CARD_INDEXES_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -294,7 +330,6 @@ DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
     ("Cruiserweight", 200),
     ("Heavyweight", None),
 ]
-
 
 @contextmanager
 def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
@@ -367,6 +402,11 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
     if version < 9:
         conn.execute(_ARENAS_SQL)   # filled from arenas.csv right after startup
         conn.execute(_ARENAS_INDEX)
+    if version < 10:
+        conn.execute(_CARDS_SQL)
+        conn.execute(_CARD_BOUTS_SQL)
+        for statement in _CARD_INDEXES:
+            conn.execute(statement)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

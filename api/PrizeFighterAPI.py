@@ -1,12 +1,10 @@
-"""The single entry point the UI talks to. The UI never touches sqlite3 directly."""
-
 from __future__ import annotations
-
-import logging
 from datetime import date
 from pathlib import Path
 
-from . import arenas, bouts, career_statistics, champions, countries, database, fighters, game_calendar, game_state, p4p_rankings, rankings, records, weight_classes
+import logging
+
+from . import arenas, bouts, cards, career_statistics, champions, countries, database, fighters, game_calendar, game_state, p4p_rankings, rankings, records, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -20,6 +18,7 @@ from .fighters import (
     format_fighter_name,
 )
 from .bouts import CHAMPIONSHIP_ROUNDS, ROUND_OPTIONS, NewBout, comparison_stats
+from .cards import CARD_CATEGORIES, MAX_VENUES
 from .career_statistics import CAREER_STAT_FIELDS, CareerStatistics
 from .p4p_rankings import MAX_P4P
 from .rankings import MAX_RANKED
@@ -47,7 +46,7 @@ __all__ = [
     "GAME_WEEKDAYS", "can_request_bout", "describe_game_date", "game_date_from_parts", "game_date_parts",
     "game_day_number", "game_dates_in_month", "is_bout_day", "is_valid_game_date", "next_game_date",
     "snap_forward", "NewBout", "ROUND_OPTIONS", "CHAMPIONSHIP_ROUNDS",
-    "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED", "MAX_P4P", "comparison_stats",
+    "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED", "MAX_P4P", "comparison_stats", "CARD_CATEGORIES", "MAX_VENUES",
 ]
 
 logger = logging.getLogger(__name__)
@@ -327,3 +326,38 @@ class PrizefighterAPI:
     def delete_p4p_ranking(self, p4p_ranking_id: int) -> None:
         with self._connect() as conn:
             p4p_rankings.delete_p4p(conn, p4p_ranking_id)
+
+    # --- boxing cards (the 'evented' stage) -------------------------------
+    def get_card_dates(self) -> list[dict]:
+        """Dates that have bouts waiting for a card, or a card that can still be edited."""
+        with self._connect() as conn:
+            return cards.list_card_dates(conn)
+
+    def get_scheduled_bouts_for_date(self, bout_date: date) -> list[dict]:
+        """Bouts of that date still waiting for a card: most rounds first, then bout_id."""
+        with self._connect() as conn:
+            return cards.scheduled_bouts_for_date(conn, bout_date)
+
+    def get_card_for_date(self, card_date: date) -> dict | None:
+        with self._connect() as conn:
+            return cards.get_card_for_date(conn, card_date)
+
+    def get_headline(self, bout_id: int) -> str:
+        """The card headline a bout would give as the main event, e.g. 'Smith vs Jones 2'."""
+        with self._connect() as conn:
+            return cards.headline_for_bout(conn, bout_id)
+
+    def get_venue_options(
+        self, main_bout_id: int, comain_bout_id: int | None = None, keep_arena_id: int | None = None
+    ) -> dict:
+        with self._connect() as conn:
+            return cards.venue_options(conn, main_bout_id, comain_bout_id, keep_arena_id)
+
+    def save_card(self, card_date: date, entries: list[tuple[int, str]], arena_id: int, slogan: str | None = None) -> int:
+        """Create (or replace) the card for a date; `entries` is the running order, main event first."""
+        with self._connect() as conn:
+            return cards.save_card(conn, card_date, entries, arena_id, slogan, game_state.get_in_game_date(conn))
+
+    def delete_card(self, card_id: int) -> None:
+        with self._connect() as conn:
+            cards.delete_card(conn, card_id)
