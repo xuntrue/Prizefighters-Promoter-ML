@@ -4,7 +4,7 @@ from pathlib import Path
 
 import logging
 
-from . import arenas, bouts, cards, career_statistics, champions, countries, database, fighters, game_calendar, game_state, p4p_rankings, rankings, records, weight_classes
+from . import arenas, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, rankings, records, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -19,6 +19,7 @@ from .fighters import (
 )
 from .bouts import CHAMPIONSHIP_ROUNDS, ROUND_OPTIONS, NewBout, comparison_stats
 from .cards import CARD_CATEGORIES, MAX_VENUES
+from .gyms import GYM_STRENGTHS, NewGym
 from .career_statistics import CAREER_STAT_FIELDS, CareerStatistics
 from .p4p_rankings import MAX_P4P
 from .rankings import MAX_RANKED
@@ -46,7 +47,7 @@ __all__ = [
     "GAME_WEEKDAYS", "can_request_bout", "describe_game_date", "game_date_from_parts", "game_date_parts",
     "game_day_number", "game_dates_in_month", "is_bout_day", "is_valid_game_date", "next_game_date",
     "snap_forward", "NewBout", "ROUND_OPTIONS", "CHAMPIONSHIP_ROUNDS",
-    "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED", "MAX_P4P", "comparison_stats", "CARD_CATEGORIES", "MAX_VENUES",
+    "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED", "MAX_P4P", "comparison_stats", "CARD_CATEGORIES", "MAX_VENUES", "GYM_STRENGTHS", "NewGym",
 ]
 
 logger = logging.getLogger(__name__)
@@ -361,3 +362,48 @@ class PrizefighterAPI:
     def delete_card(self, card_id: int) -> None:
         with self._connect() as conn:
             cards.delete_card(conn, card_id)
+
+    # --- gyms and gym contracts ---------------------------------------------
+    def get_gyms(self) -> list[dict]:
+        """All gyms by name, each with how many fighters are under contract today."""
+        with self._connect() as conn:
+            return gyms.list_gyms(conn, game_state.get_in_game_date(conn))
+
+    def get_gym(self, gym_id: int) -> dict | None:
+        with self._connect() as conn:
+            return gyms.get_gym(conn, gym_id, game_state.get_in_game_date(conn))
+
+    def create_gym(self, gym: NewGym) -> int:
+        with self._connect() as conn:
+            return gyms.create_gym(conn, gym)
+
+    def update_gym(self, gym_id: int, gym: NewGym) -> None:
+        with self._connect() as conn:
+            gyms.update_gym(conn, gym_id, gym)
+
+    def delete_gym(self, gym_id: int) -> None:
+        with self._connect() as conn:
+            gyms.delete_gym(conn, gym_id)
+
+    def sign_contract(self, fighter_id: int, gym_id: int, expires_on: date) -> int:
+        """Sign a fighter with a gym as of the current in-game date; returns the contract_id."""
+        with self._connect() as conn:
+            return contracts.sign_contract(conn, fighter_id, gym_id, expires_on, game_state.get_in_game_date(conn))
+
+    def terminate_contract(self, contract_id: int) -> None:
+        """The fighter ends an active contract early, as of the current in-game date."""
+        with self._connect() as conn:
+            contracts.terminate_contract(conn, contract_id, game_state.get_in_game_date(conn))
+
+    def get_contracts(self, gym_id: int | None = None, fighter_id: int | None = None, include_past: bool = True) -> list[dict]:
+        with self._connect() as conn:
+            return contracts.list_contracts(conn, game_state.get_in_game_date(conn), gym_id, fighter_id, include_past)
+
+    def get_active_contract(self, fighter_id: int) -> dict | None:
+        with self._connect() as conn:
+            return contracts.get_active_contract(conn, fighter_id, game_state.get_in_game_date(conn))
+
+    def get_contractable_fighters(self) -> list[dict]:
+        """Active fighters who are not under contract with any gym today."""
+        with self._connect() as conn:
+            return contracts.contractable_fighters(conn, game_state.get_in_game_date(conn))

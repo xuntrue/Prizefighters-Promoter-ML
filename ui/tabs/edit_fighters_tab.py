@@ -41,13 +41,17 @@ from api.PrizeFighterAPI import (
     format_fighter_name,
 )
 
-EDIT_RECORD = False # Set to False to hide the record fields and make this tab leave records untouched
+# Set to False to hide the record fields and make this tab leave records untouched.
+EDIT_RECORD = True
 
 from ui.dialogs import TypeToConfirmDialog, confirm_warning
 
 EMPTY = "\u2014"
 RECORD_SPIN_MAX = 999
+
+
 DATE_FORMAT = "%d %B %Y"
+
 
 class EditFightersTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -206,8 +210,11 @@ class EditFightersTab(QWidget):
         self.retire_button = QPushButton("Retire fighter")
         self.vacate_button = QPushButton("Vacate belt")
         self.vacate_button.setEnabled(False)   # only when the fighter holds a belt
+        self.terminate_button = QPushButton("Terminate gym contract")
+        self.terminate_button.setEnabled(False)   # only when the fighter is under contract with a gym
         buttons.addWidget(self.retire_button)
         buttons.addWidget(self.vacate_button)
+        buttons.addWidget(self.terminate_button)
         buttons.addStretch()
         buttons.addWidget(self.revert_button)
         buttons.addWidget(self.update_button)
@@ -236,6 +243,7 @@ class EditFightersTab(QWidget):
         self.update_button.clicked.connect(self._update_fighter)
         self.retire_button.clicked.connect(self._retire_fighter)
         self.vacate_button.clicked.connect(self._vacate_belt)
+        self.terminate_button.clicked.connect(self._terminate_contract)
 
     def refresh(self) -> None:
         """Re-run the search (called when this tab is shown, e.g. after signing someone)."""
@@ -291,11 +299,12 @@ class EditFightersTab(QWidget):
         self.editor.setEnabled(enabled)
 
     def _clear_editor(self) -> None:
-        """ Back to the 'nothing selected' state, without leaving stale data on screen """
+        """Back to the 'nothing selected' state, without leaving stale data on screen."""
         self._current_id = None
         self._loaded = None
         self.editing_label.setText("Select a fighter from the list.")
         self.vacate_button.setEnabled(False)
+        self.terminate_button.setEnabled(False)
         for line_edit in (self.first_name, self.last_name, self.nickname, self.hometown):
             line_edit.clear()
         self.country.setCurrentIndex(-1)
@@ -319,7 +328,7 @@ class EditFightersTab(QWidget):
             fighter["first_name"], fighter["last_name"], fighter["nickname"], fighter["nickname_placement"]
         )
         self._base_label = f"Editing fighter #{fighter_id}: {name}"
-        self._refresh_belt_ui()
+        self._refresh_status_ui()
 
         self.first_name.setText(fighter["first_name"])
         self.last_name.setText(fighter["last_name"])
@@ -382,7 +391,7 @@ class EditFightersTab(QWidget):
     # Updating
     # ------------------------------------------------------------------ #
     def _form_fighter(self) -> NewFighter | None:
-        """ Read the form into a NewFighter, or show a pop-up and return None """
+        """Read the form into a NewFighter, or show a pop-up and return None."""
         birthdate = self._birthdate()
         code = self.country.currentData()
         required = [
@@ -424,7 +433,7 @@ class EditFightersTab(QWidget):
         )
 
     def _describe_changes(self, new: NewFighter) -> list[str]:
-        """ Human-readable 'Field: old -> new' lines for everything that differs """
+        """Human-readable 'Field: old -> new' lines for everything that differs."""
         old = self._loaded
         pairs = [
             ("First name", old["first_name"], new.first_name.strip()),
@@ -487,14 +496,49 @@ class EditFightersTab(QWidget):
         self._load_fighter(fighter_id)   # show what is actually stored
         self.status_label.setText(f"Updated fighter #{fighter_id}.")
 
-    def _refresh_belt_ui(self) -> None:
-        """ Show which belts the loaded fighter holds and enable 'Vacate belt' accordingly """
+    def _refresh_status_ui(self) -> None:
+        """Show the loaded fighter's belts and gym contract, and enable the buttons that act on them."""
         belts = self.api.get_belts_held(self._current_id) if self._current_id is not None else []
+        contract = self.api.get_active_contract(self._current_id) if self._current_id is not None else None
         label = self._base_label
         if belts:
             label += "\nChampion: " + ", ".join(b["weight_class"] for b in belts)
+        if contract:
+            until = date.fromisoformat(contract["expires_in_game_date"]).strftime("%d %b %Y")
+            label += f"\nGym: {contract['gym_name']} (contract until {until})"
         self.editing_label.setText(label)
         self.vacate_button.setEnabled(bool(belts))
+        self.terminate_button.setEnabled(contract is not None)
+
+    def _terminate_contract(self) -> None:
+        if self._current_id is None or self._loaded is None:
+            return
+        fighter_id = self._current_id
+        contract = self.api.get_active_contract(fighter_id)   # fresh, in case it changed since loading
+        if contract is None:
+            QMessageBox.information(self, "No contract", "This fighter has no active gym contract.")
+            self._refresh_status_ui()
+            return
+        full_name = f"{self._loaded['first_name']} {self._loaded['last_name']}"
+        expires = date.fromisoformat(contract["expires_in_game_date"]).strftime("%d %B %Y")
+        if not confirm_warning(
+            self,
+            "Terminate gym contract?",
+            f"End {full_name}'s contract with {contract['gym_name']} early?",
+            f"The contract (#{contract['contract_id']}) would run until {expires}. It ends as of the "
+            f"current in-game date and is kept as history.",
+            confirm_label="Terminate contract",
+            cancel_label="Keep contract",
+        ):
+            return
+        try:
+            self.api.terminate_contract(contract["contract_id"])
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot terminate contract", str(exc))
+            self._refresh_status_ui()
+            return
+        self._refresh_status_ui()
+        self.status_label.setText(f"{full_name} left {contract['gym_name']}; the contract was terminated.")
 
     def _vacate_belt(self) -> None:
         if self._current_id is None or self._loaded is None:
@@ -503,7 +547,7 @@ class EditFightersTab(QWidget):
         belts = self.api.get_belts_held(fighter_id)   # fresh, in case it changed since loading
         if not belts:
             QMessageBox.information(self, "No belt", "This fighter doesn't hold a championship belt.")
-            self._refresh_belt_ui()
+            self._refresh_status_ui()
             return
 
         if len(belts) == 1:
@@ -530,9 +574,9 @@ class EditFightersTab(QWidget):
             self.api.vacate_belt(belt["weight_class_id"], fighter_id)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot vacate belt", str(exc))
-            self._refresh_belt_ui()
+            self._refresh_status_ui()
             return
-        self._refresh_belt_ui()
+        self._refresh_status_ui()
         self.status_label.setText(f"{full_name} vacated the {belt['weight_class']} championship.")
 
     def _retire_fighter(self) -> None:
@@ -547,6 +591,9 @@ class EditFightersTab(QWidget):
         if belts:
             names = ", ".join(b["weight_class"] for b in belts)
             belt_note = f" They currently hold the {names} championship, which will become vacant."
+        contract = self.api.get_active_contract(fighter_id)
+        if contract:
+            belt_note += f" Their contract with {contract['gym_name']} will end."
 
         dialog = TypeToConfirmDialog(
             self,
@@ -573,7 +620,7 @@ class EditFightersTab(QWidget):
         self.status_label.setText(f"Retired {full_name} as of {in_game_date}.")
 
     def _confirm(self, title: str, text: str, detail: str) -> bool:
-        """ Warning pop-up with explicit Confirm/Cancel buttons (Cancel is the default) """
+        """Warning pop-up with explicit Confirm/Cancel buttons (Cancel is the default)."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(title)

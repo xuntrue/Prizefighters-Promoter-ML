@@ -23,11 +23,11 @@ DB_FILENAME = "prizefighters.db"
 #   7: + rankings, ranking_entries, ranking_entry_belts
 #   8: + p4p_rankings, p4p_ranking_entries, p4p_entry_belts
 #   9: + arenas
-#   10: + cards, card_bouts
-SCHEMA_VERSION = 10
+#  10: + cards, card_bouts
+#  11: + gyms, contracts
+SCHEMA_VERSION = 11
 
-# Added to fighters by migration 3. The same text is used when creating a fresh
-# database, so both paths end up with an identical schema.
+# Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
 _RETIRED_REAL_COLUMN = (
     "retired_real_date TEXT "
@@ -226,6 +226,43 @@ _CARD_INDEXES = (
 )
 _CARD_INDEXES_SQL = ";\n".join(_CARD_INDEXES)
 
+# Gyms train and promote fighters; each of the three ratings runs 0-10 (how good the gym is at it).
+_GYMS_SQL = """
+CREATE TABLE IF NOT EXISTS gyms (
+    gym_id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    gym_name           TEXT NOT NULL UNIQUE,
+    country            TEXT NOT NULL REFERENCES countries (a2),
+    strength           TEXT NOT NULL CHECK (strength IN
+                       ('Jab', 'Cross', 'Lead Hook', 'Rear Hook', 'Lead Uppercut', 'Rear Uppercut')),
+    training_coach     INTEGER NOT NULL CHECK (training_coach BETWEEN 0 AND 10),
+    conditioning_coach INTEGER NOT NULL CHECK (conditioning_coach BETWEEN 0 AND 10),
+    fight_promoter     INTEGER NOT NULL CHECK (fight_promoter BETWEEN 0 AND 10)
+)
+"""
+# A fighter's contract with a gym, separate from signing with the promotion. Kept as history:
+# ending one early only fills in the terminated_* columns. 'Active' is worked out from the dates.
+_CONTRACTS_SQL = """
+CREATE TABLE IF NOT EXISTS contracts (
+    contract_id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    fighter_id              INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    gym_id                  INTEGER NOT NULL REFERENCES gyms (gym_id),
+    signed_in_game_date     TEXT NOT NULL,
+    signed_real_date        TEXT NOT NULL,
+    expires_in_game_date    TEXT NOT NULL,
+    terminated_in_game_date TEXT,                    -- set when the fighter ends it early
+    terminated_real_date    TEXT,
+    CHECK (expires_in_game_date > signed_in_game_date),
+    CHECK ((terminated_in_game_date IS NULL) = (terminated_real_date IS NULL)),
+    CHECK (terminated_in_game_date IS NULL OR
+           (terminated_in_game_date >= signed_in_game_date AND terminated_in_game_date <= expires_in_game_date))
+)
+"""
+_CONTRACT_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_contracts_fighter ON contracts (fighter_id)",
+    "CREATE INDEX IF NOT EXISTS idx_contracts_gym ON contracts (gym_id)",
+)
+_CONTRACT_INDEXES_SQL = ";\n".join(_CONTRACT_INDEXES)
+
 # Full, current schema: used only for brand-new databases.
 SCHEMA = f"""
 -- One row only (id is pinned to 1): the simulation's own calendar.
@@ -307,6 +344,12 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_CARD_INDEXES_SQL};
 
+{_GYMS_SQL};
+
+{_CONTRACTS_SQL};
+
+{_CONTRACT_INDEXES_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -330,6 +373,7 @@ DEFAULT_WEIGHT_CLASSES: list[tuple[str, int | None]] = [
     ("Cruiserweight", 200),
     ("Heavyweight", None),
 ]
+
 
 @contextmanager
 def connection(db_path: Path) -> Iterator[sqlite3.Connection]:
@@ -406,6 +450,11 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         conn.execute(_CARDS_SQL)
         conn.execute(_CARD_BOUTS_SQL)
         for statement in _CARD_INDEXES:
+            conn.execute(statement)
+    if version < 11:
+        conn.execute(_GYMS_SQL)
+        conn.execute(_CONTRACTS_SQL)
+        for statement in _CONTRACT_INDEXES:
             conn.execute(statement)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

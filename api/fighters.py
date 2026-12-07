@@ -4,7 +4,7 @@ from datetime import date
 
 import sqlite3
 
-from . import career_statistics, champions, records, weight_classes
+from . import career_statistics, champions, contracts, records, weight_classes
 from .career_statistics import CareerStatistics
 from .records import FighterRecord
 
@@ -12,7 +12,7 @@ STANCES = ("Orthodox", "Southpaw")
 STYLES = ("In Fighter", "Out Boxer", "Brawler", "Boxer Puncher")
 NICKNAME_PLACEMENTS = ("Prefix", "Middle", "Suffix")
 
-MIN_WEIGHT_LBS, MAX_WEIGHT_LBS = weight_classes.WEIGHT_FLOOR_LBS, 400
+MIN_WEIGHT_LBS, MAX_WEIGHT_LBS = weight_classes.WEIGHT_FLOOR_LBS, 300
 MIN_REACH_IN, MAX_REACH_IN = 63, 75
 
 _SELECT_FIGHTER = """
@@ -27,7 +27,7 @@ _SELECT_FIGHTER = """
 
 @dataclass(frozen=True)
 class NewFighter:
-    """ The editable data of a fighter (used both for signing and for editing) """
+    """The editable data of a fighter (used both for signing and for editing)."""
 
     first_name: str
     last_name: str
@@ -41,7 +41,6 @@ class NewFighter:
     nickname: str | None = None
     nickname_placement: str | None = None
     record: FighterRecord = field(default_factory=FighterRecord)
-
 
 def format_fighter_name(
     first: str, last: str, nickname: str | None = None, placement: str | None = None
@@ -61,7 +60,7 @@ def format_fighter_name(
     return " ".join(p for p in parts if p)
 
 def age_years_months(birth: date, on: date) -> tuple[int, int]:
-    """Completed (years, months) between `birth` and `on`."""
+    """ Completed (years, months) between `birth` and `on` """
     months = (on.year - birth.year) * 12 + (on.month - birth.month)
     if on.day < birth.day:
         months -= 1
@@ -132,7 +131,7 @@ def _raise_friendly(exc: sqlite3.IntegrityError, fighter: NewFighter) -> None:
 def sign_fighter(conn: sqlite3.Connection, fighter: NewFighter, signed_on: date) -> int:
     """
     Validate and insert a new fighter, their record and an all-zero career statistics row
-    Returns the new FighterID. Everything is saved in one transaction.
+    Returns the new FighterID. Everything is saved in one transaction
     """
     clean = _validate(
         conn, fighter,
@@ -170,7 +169,6 @@ def sign_fighter(conn: sqlite3.Connection, fighter: NewFighter, signed_on: date)
 def get_fighter(conn: sqlite3.Connection, fighter_id: int) -> dict | None:
     row = conn.execute(_SELECT_FIGHTER + " WHERE f.fighter_id = ?", (fighter_id,)).fetchone()
     return dict(row) if row else None
-
 
 def list_fighters(conn: sqlite3.Connection, active_only: bool = False) -> list[dict]:
     where = " WHERE f.retired_in_game_date IS NULL" if active_only else ""
@@ -292,6 +290,7 @@ def retire_fighter(conn: sqlite3.Connection, fighter_id: int, retired_on: date) 
         (retired_on.isoformat(), date.today().isoformat(), fighter_id),
     )
     champions.vacate_belts_held_by(conn, fighter_id)  # a retired champion leaves the belt vacant
+    contracts.end_contracts_on_retirement(conn, fighter_id, retired_on)  # and their gym contract ends
 
 def reinstate_fighter(conn: sqlite3.Connection, fighter_id: int) -> None:
     """Undo a retirement (for corrections or comebacks); the fighter becomes active again."""

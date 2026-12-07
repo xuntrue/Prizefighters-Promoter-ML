@@ -6,6 +6,7 @@ from api.PrizeFighterAPI import PrizefighterAPI
 from ui.tabs.add_fighters_tab import AddFightersTab
 from ui.tabs.cards_tab import CardsTab
 from ui.tabs.edit_fighters_tab import EditFightersTab
+from ui.tabs.gyms_tab import GymsTab
 from ui.tabs.p4p_rankings_tab import P4PRankingsTab
 from ui.tabs.rankings_tab import RankingsTab
 from ui.tabs.schedule_bouts_tab import ScheduleBoutsTab
@@ -21,6 +22,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
         self.tabs.addTab(AddFightersTab(api), "Add Fighters")
         self.tabs.addTab(EditFightersTab(api), "Edit Fighters")
+        self.tabs.addTab(GymsTab(api), "Gyms")
         self.tabs.addTab(ScheduleBoutsTab(api), "Schedule Bouts")
         self.tabs.addTab(CardsTab(api), "Cards")
         self.tabs.addTab(RankingsTab(api), "Rankings")
