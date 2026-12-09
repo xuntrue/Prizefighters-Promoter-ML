@@ -20,7 +20,7 @@ from .fighters import (
 from .bouts import CHAMPIONSHIP_ROUNDS, ROUND_OPTIONS, NewBout, comparison_stats
 from .cards import CARD_CATEGORIES, MAX_VENUES
 from .gyms import GYM_STRENGTHS, NewGym
-from .career_statistics import CAREER_STAT_FIELDS, CareerStatistics
+from .career_statistics import CAREER_STAT_FIELDS, CareerStatistics, PrefightBaseline, evaluate_update
 from .p4p_rankings import MAX_P4P
 from .rankings import MAX_RANKED
 from .game_calendar import (
@@ -48,6 +48,7 @@ __all__ = [
     "game_day_number", "game_dates_in_month", "is_bout_day", "is_valid_game_date", "next_game_date",
     "snap_forward", "NewBout", "ROUND_OPTIONS", "CHAMPIONSHIP_ROUNDS",
     "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED", "MAX_P4P", "comparison_stats", "CARD_CATEGORIES", "MAX_VENUES", "GYM_STRENGTHS", "NewGym",
+    "PrefightBaseline",
 ]
 
 logger = logging.getLogger(__name__)
@@ -259,6 +260,21 @@ class PrizefighterAPI:
         """Current totals: the newest snapshot, or all zeros for a fighter with none yet."""
         with self._connect() as conn:
             return career_statistics.get_latest(conn, fighter_id)
+
+    def get_prefight_career_baseline(self, fighter_id: int) -> PrefightBaseline:
+        """What the pre-fight form starts from: the record from the last in-game year, else zeros."""
+        with self._connect() as conn:
+            return career_statistics.prefight_baseline(conn, fighter_id, game_state.get_in_game_date(conn))
+
+    @staticmethod
+    def evaluate_career_update(baseline: PrefightBaseline, current: CareerStatistics) -> dict:
+        """The red/amber/green verdict for the numbers on the form (see career_statistics.evaluate_update)."""
+        return evaluate_update(baseline, current)
+
+    def save_prefight_career_statistics(self, updates: list[tuple[int, CareerStatistics]]) -> list[int]:
+        """Save a new record for each (fighter_id, numbers) that is green; all or none. Returns the new ids."""
+        with self._connect() as conn:
+            return career_statistics.save_prefight_updates(conn, updates, game_state.get_in_game_date(conn))
 
     def get_career_statistics_history(self, fighter_id: int) -> list[dict]:
         """Every snapshot of one fighter, oldest first."""
