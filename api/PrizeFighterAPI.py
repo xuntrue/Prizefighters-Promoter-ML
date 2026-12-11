@@ -4,7 +4,7 @@ from pathlib import Path
 
 import logging
 
-from . import arenas, attributes, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, rankings, records, skills, tendencies, weight_classes
+from . import arenas, attributes, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, profiles, rankings, records, skills, tendencies, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -33,6 +33,7 @@ from .attributes import (
     AttributesBaseline,
     attribute_field,
 )
+from .profiles import FighterProfile, ProfileBaseline, format_age
 from .skills import (
     MAX_LEVEL,
     MAX_TRAIT_LEVEL,
@@ -89,6 +90,7 @@ __all__ = [
     "MIN_TRAIT_LEVEL", "MAX_TRAIT_LEVEL", "MIN_TRAIT_XP", "MAX_TRAIT_XP", "max_xp_for_level", "xp_bar_length",
     "Attributes", "AttributesBaseline", "ATTRIBUTE_FIELDS", "PHYSICAL_ATTRIBUTE_FIELDS", "PUNCH_ATTRIBUTE_FIELDS",
     "MIN_ATTRIBUTE", "MAX_ATTRIBUTE", "ATTRIBUTE_STEP", "attribute_field",
+    "FighterProfile", "ProfileBaseline", "format_age",
 ]
 
 logger = logging.getLogger(__name__)
@@ -404,6 +406,28 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return attributes.get_history(conn, fighter_id)
 
+    # --- pre-fight profile: the tale of the tape (read, never typed) ---------
+    def get_prefight_profile_baseline(self, bout_id: int, fighter_id: int) -> ProfileBaseline:
+        """The fighter's profile for this bout as it stands now (record, weight, reach, age, rank), plus the
+        newest profile already saved for the bout, if any."""
+        with self._connect() as conn:
+            return profiles.prefight_baseline(conn, bout_id, fighter_id, game_state.get_in_game_date(conn))
+
+    @staticmethod
+    def evaluate_profile(baseline: ProfileBaseline) -> dict:
+        """The red/amber/green verdict for the Profile section: `{state, reason}`. Pure."""
+        return profiles.evaluate_update(baseline)
+
+    def get_bout_profiles(self, bout_id: int) -> list[dict]:
+        """Every profile saved for a bout (both fighters), oldest first."""
+        with self._connect() as conn:
+            return profiles.get_bout_profiles(conn, bout_id)
+
+    def get_fighter_profiles(self, fighter_id: int) -> list[dict]:
+        """Every pre-fight profile saved for a fighter, oldest first."""
+        with self._connect() as conn:
+            return profiles.get_fighter_profiles(conn, fighter_id)
+
     # --- pre-fight data (saving several sections at once) -------------------
     def save_prefight_data(
         self,
@@ -411,9 +435,11 @@ class PrizefighterAPI:
         tendency_updates: list[tuple[int, Tendencies]] | None = None,
         skill_updates: list[tuple[int, Skills]] | None = None,
         attribute_updates: list[tuple[int, Attributes]] | None = None,
+        profile_updates: list[tuple[int, int]] | None = None,
     ) -> dict:
         """Save every changed pre-fight section in ONE transaction: all of it or none. Each pair must be green.
-        Returns `{career_statistics: [ids], tendencies: [ids], skills: [ids], attributes: [ids]}`."""
+        `profile_updates` are `(bout_id, fighter_id)` pairs: the profile itself is read fresh from the database.
+        Returns `{career_statistics: [ids], tendencies: [ids], skills: [ids], attributes: [ids], profiles: [ids]}`."""
         with self._connect() as conn:
             today = game_state.get_in_game_date(conn)
             return {
@@ -421,6 +447,7 @@ class PrizefighterAPI:
                 "tendencies": tendencies.save_prefight_updates(conn, tendency_updates or [], today),
                 "skills": skills.save_prefight_updates(conn, skill_updates or [], today),
                 "attributes": attributes.save_prefight_updates(conn, attribute_updates or [], today),
+                "profiles": profiles.save_prefight_updates(conn, profile_updates or [], today),
             }
 
     # --- rankings (monthly top-10 snapshots) -------------------------------

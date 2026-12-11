@@ -15,6 +15,7 @@ Pre-fight form rules (the Skills indicator), the same as for tendencies:
 * the form starts from the fighter's newest snapshot if it is from the last in-game year, otherwise
   from the minimum values (level 0, 0 XP, no traits);
 * red:   no snapshot from the last in-game year and nothing changed, or a value is not allowed;
+         EXCEPT a debut fighter (0-0-0 record), whose real skills ARE the minimums: unchanged is green;
 * amber: a snapshot from the last in-game year is loaded and unchanged (nothing to save);
 * green: the values differ from what was loaded and are allowed (a new snapshot will be saved).
 """
@@ -186,14 +187,21 @@ class SkillsBaseline:
     loaded: Skills                  # the snapshot from the last in-game year, else the minimums
     has_recent_record: bool
     latest_recorded_on: str | None  # in-game date of the newest snapshot of any age, if any
+    is_debut: bool = False          # no professional fights yet (0-0-0): the minimums are the real values
+
+
+def _is_debut(conn: sqlite3.Connection, fighter_id: int) -> bool:
+    row = conn.execute("SELECT wins, losses, draws FROM records WHERE fighter_id = ?", (fighter_id,)).fetchone()
+    return row is not None and row["wins"] == row["losses"] == row["draws"] == 0
 
 
 def prefight_baseline(conn: sqlite3.Connection, fighter_id: int, today: date) -> SkillsBaseline:
     row = _newest_row(conn, fighter_id)
+    debut = _is_debut(conn, fighter_id)
     if row is None:
-        return SkillsBaseline(Skills(), False, None)
+        return SkillsBaseline(Skills(), False, None, debut)
     recent = row["recorded_in_game_date"] >= game_calendar.one_year_before(today).isoformat()
-    return SkillsBaseline(_from_row(row) if recent else Skills(), recent, row["recorded_in_game_date"])
+    return SkillsBaseline(_from_row(row) if recent else Skills(), recent, row["recorded_in_game_date"], debut)
 
 
 def evaluate_update(baseline: SkillsBaseline, current: Skills) -> dict:
@@ -204,6 +212,8 @@ def evaluate_update(baseline: SkillsBaseline, current: Skills) -> dict:
     if current == baseline.loaded:
         if baseline.has_recent_record:
             return {"state": "amber", "reason": f"Loaded from the record of {baseline.latest_recorded_on}; unchanged, so nothing will be saved."}
+        if baseline.is_debut:
+            return {"state": "green", "reason": "Debut fighter: level 0, 0 XP and no traits will be saved."}
         return {"state": "red", "reason": "No skills from the last in-game year: enter the fighter's level, XP and traits."}
     return {"state": "green", "reason": "Changed: a new skills record will be saved."}
 

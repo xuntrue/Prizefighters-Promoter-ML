@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -30,6 +29,9 @@ from api.PrizeFighterAPI import (
     PHYSICAL_ATTRIBUTE_FIELDS,
     PUNCH_ATTRIBUTE_FIELDS,
     Attributes,
+    FighterProfile,
+    ProfileBaseline,
+    format_age,
     AttributesBaseline,
     attribute_field,
     MAX_LEVEL,
@@ -60,12 +62,13 @@ CAREER_SECTION = "Career statistics"
 TENDENCY_SECTION = "Tendencies"
 SKILLS_SECTION = "Skills"
 ATTRIBUTES_SECTION = "Attributes"
+PROFILE_SECTION = "Profile"
 NO_TRAIT = "(none)"
 RED_COLOUR, BLUE_COLOUR = "#d32f2f", "#1976d2"
 
-# While Profile is unbuilt its indicators are red, which keeps Save disabled.
-# Flip this to True to count them as ready (amber) and try saving the built sections.
-TREAT_UNBUILT_SECTIONS_AS_READY = False
+# Profile colours: record numbers (wins, losses, draws; KOs stay the default colour), debut, champion.
+WINS_COLOUR, LOSSES_COLOUR, DRAWS_COLOUR = "#2e7d32", "#d32f2f", "#1976d2"
+DEBUT_COLOUR, CHAMPION_COLOUR = "#29b6f6", "#c9a227"
 
 STATE_COLOURS = {"red": "#d32f2f", "amber": "#f9a825", "green": "#2e7d32"}
 # Attribute bar colours: (lowest value of the band, colour). Below 4.0 red, then amber, green, and
@@ -151,6 +154,84 @@ class TendencyRow:
             widget.blockSignals(True)
             widget.setValue(value)
             widget.blockSignals(False)
+
+
+def record_html(profile: FighterProfile) -> str:
+    """'12-3-1, 9 KO' with wins green, losses red, draws blue (draws only if any); 'debut' for 0-0-0."""
+    if profile.is_debut:
+        return f'<span style="color:{DEBUT_COLOUR}">debut</span>'
+    text = (f'<span style="color:{WINS_COLOUR}">{profile.wins}</span>-'
+            f'<span style="color:{LOSSES_COLOUR}">{profile.losses}</span>')
+    if profile.draws:
+        text += f'-<span style="color:{DRAWS_COLOUR}">{profile.draws}</span>'
+    return text + f", {profile.ko_wins} KO"
+
+
+def rank_html(profile: FighterProfile) -> str:
+    """'CHAMPION' in gold, '#3', or '-' when not ranked."""
+    if profile.is_champion:
+        return f'<span style="color:{CHAMPION_COLOUR}">CHAMPION</span>'
+    return f"#{profile.rank}" if profile.rank is not None else "-"
+
+
+class ProfileView(QWidget):
+    """The tale of the tape for one fighter: record, weight, reach, age, rank. Read-only.
+
+    Weight and reach are DISABLED spin boxes rather than labels: they can be changed, just not here
+    (in Edit Fighters). The other rows are labels because nobody edits them directly.
+    """
+
+    ROWS = ("Record", "Weight", "Reach", "Age", "Rank")
+    SPIN_ROWS = {"Weight": " lbs", "Reach": " in"}          # row -> unit suffix
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setColumnStretch(2, 1)
+        grid.setVerticalSpacing(10)
+        self.values: dict[str, QLabel] = {}
+        self.spins: dict[str, QSpinBox] = {}
+        for row, name in enumerate(self.ROWS):
+            caption = QLabel(name)
+            caption.setStyleSheet("color: #666; font-size: 11pt;")
+            grid.addWidget(caption, row, 0)
+            if name in self.SPIN_ROWS:
+                spin = QSpinBox()
+                spin.setRange(0, 999)                       # wide: show whatever is stored, never clamp it
+                spin.setSuffix(self.SPIN_ROWS[name])
+                spin.setEnabled(False)
+                spin.setToolTip("Change this in the Edit Fighters tab.")
+                spin.setStyleSheet("font-size: 13pt;")
+                spin.setMinimumWidth(110)
+                grid.addWidget(spin, row, 1)
+                self.spins[name] = spin
+            else:
+                value = QLabel("")
+                value.setTextFormat(Qt.TextFormat.RichText)
+                value.setStyleSheet("font-size: 15pt; font-weight: bold;")
+                grid.addWidget(value, row, 1, 1, 2)
+                self.values[name] = value
+        self.source = QLabel("")                     # where the rank came from
+        self.source.setStyleSheet("color: #666;")
+        self.source.setWordWrap(True)
+        grid.addWidget(self.source, len(self.ROWS), 1, 1, 2)
+
+    def show_profile(self, profile: FighterProfile | None, source: str = "") -> None:
+        texts = dict.fromkeys(self.values, "")
+        if profile is not None:
+            texts = {
+                "Record": record_html(profile),
+                "Age": format_age(profile.age_months),
+                "Rank": rank_html(profile),
+            }
+        for name, label in self.values.items():
+            label.setText(texts[name])
+        numbers = {"Weight": profile.weight_lbs, "Reach": profile.reach_in} if profile else {"Weight": 0, "Reach": 0}
+        for name, spin in self.spins.items():
+            spin.setValue(numbers[name])
+            spin.setSpecialValueText("" if profile else " ")   # no bout: show blank instead of "0 lbs"
+        self.source.setText(source if profile is not None else "")
 
 
 class TickBar(QWidget):
@@ -469,6 +550,7 @@ class CornerPanel(QGroupBox):
         self.tendency_rows: dict[str, TendencyRow] = {}
         self.skills_baseline: SkillsBaseline | None = None         # what the skills were loaded with
         self.attributes_baseline: AttributesBaseline | None = None # what the attributes were loaded with
+        self.profile_baseline: ProfileBaseline | None = None       # the tale of the tape as read
         self._change_callbacks: list = []
 
         layout = QVBoxLayout(self)
@@ -517,12 +599,12 @@ class CornerPanel(QGroupBox):
             self.tendency_note = QLabel("")
             self.tendency_note.setWordWrap(True)
             layout.addWidget(self.tendency_note)
-        else:
-            placeholder = QLabel(f"{name} fields go here")
-            placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            placeholder.setFrameShape(QFrame.Shape.StyledPanel)
-            placeholder.setMinimumHeight(160)
-            layout.addWidget(placeholder)
+        elif name == PROFILE_SECTION:
+            self.profile_view = ProfileView()
+            layout.addWidget(self.profile_view)
+            self.profile_note = QLabel("")
+            self.profile_note.setWordWrap(True)
+            layout.addWidget(self.profile_note)
         layout.addStretch()
         return page
 
@@ -671,6 +753,20 @@ class CornerPanel(QGroupBox):
     def reset_attributes(self) -> None:
         self.load_attributes(self.attributes_baseline)
 
+    # ---- profile (read-only) -------------------------------------------------
+    def load_profile(self, baseline: ProfileBaseline | None) -> None:
+        """Show the tale of the tape (None = no bout selected)."""
+        self.profile_baseline = baseline
+        self.profile_view.show_profile(baseline.current if baseline else None, baseline.division_label if baseline else "")
+        if baseline is None:
+            self.profile_note.setText("")
+        elif baseline.current is None:
+            self.profile_note.setText(" ".join(baseline.problems))
+        elif baseline.saved is not None and baseline.saved == baseline.current:
+            self.profile_note.setText(f"Read from the database; already saved for this bout on {_short_date(baseline.saved_on)}.")
+        else:
+            self.profile_note.setText("Read from the database (nothing to enter); saved with the bout's pre-fight data.")
+
     # ---- all sections --------------------------------------------------------
     def clear(self) -> None:
         """Reset this corner's built sections to what they were loaded with."""
@@ -802,6 +898,10 @@ class PreFightDataTab(QWidget):
         self.bout_combo.setCurrentIndex(self.bout_combo.findData(keep) if keep is not None else -1)
         self.bout_combo.blockSignals(False)
         self._on_bout_changed()   # the same bout stays loaded, so edits in progress are kept
+        bout = self._current_bout()
+        if bout is not None:      # ... but the read-only profiles are re-read (e.g. rankings recorded meanwhile)
+            self._load_profiles(bout)
+            self.refresh_indicators()
 
     def _step(self, delta: int) -> None:
         target = self.bout_combo.currentIndex() + delta
@@ -833,6 +933,8 @@ class PreFightDataTab(QWidget):
             self.blue.load_skills(None)
             self.red.load_attributes(None)
             self.blue.load_attributes(None)
+            self.red.load_profile(None)
+            self.blue.load_profile(None)
         else:
             self.red.set_fighter(f"{bout['red_name']}  (#{bout['red_fighter_id']})", active=True)
             self.blue.set_fighter(f"{bout['blue_name']}  (#{bout['blue_fighter_id']})", active=True)
@@ -844,6 +946,7 @@ class PreFightDataTab(QWidget):
             self.blue.load_skills(self.api.get_prefight_skills_baseline(bout["blue_fighter_id"]))
             self.red.load_attributes(self.api.get_prefight_attributes_baseline(bout["red_fighter_id"]))
             self.blue.load_attributes(self.api.get_prefight_attributes_baseline(bout["blue_fighter_id"]))
+            self._load_profiles(bout)
         self.refresh_indicators()
 
     # ------------------------------------------------------------------ #
@@ -864,28 +967,34 @@ class PreFightDataTab(QWidget):
             return {"state": "red", "reason": "No bout selected."}
         return self.api.evaluate_skills_update(panel.skills_baseline, panel.skills_values())
 
+    def _load_profiles(self, bout: dict) -> None:
+        """The profiles are read-only, so they can always be re-read (age, record and rank stay current)."""
+        self.red.load_profile(self.api.get_prefight_profile_baseline(bout["bout_id"], bout["red_fighter_id"]))
+        self.blue.load_profile(self.api.get_prefight_profile_baseline(bout["bout_id"], bout["blue_fighter_id"]))
+
+    def _profile_verdict(self, panel: CornerPanel) -> dict:
+        if panel.profile_baseline is None:
+            return {"state": "red", "reason": "No bout selected."}
+        return self.api.evaluate_profile(panel.profile_baseline)
+
     def _attributes_verdict(self, panel: CornerPanel) -> dict:
         if panel.attributes_baseline is None:
             return {"state": "red", "reason": "No bout selected."}
         return self.api.evaluate_attributes_update(panel.attributes_baseline, panel.attributes_values())
 
     def refresh_indicators(self) -> None:
-        """Built sections follow their API rules; the unbuilt ones are red (or amber, see the flag)."""
+        """Every section follows its API rules (red / amber / green)."""
+        verdicts = {
+            PROFILE_SECTION: self._profile_verdict,
+            ATTRIBUTES_SECTION: self._attributes_verdict,
+            SKILLS_SECTION: self._skills_verdict,
+            TENDENCY_SECTION: self._tendency_verdict,
+            CAREER_SECTION: self._career_verdict,
+        }
         for panel, indicators in ((self.red, self.red_indicators), (self.blue, self.blue_indicators)):
             for name, indicator in indicators.items():
-                verdicts = {
-                    CAREER_SECTION: self._career_verdict,
-                    TENDENCY_SECTION: self._tendency_verdict,
-                    SKILLS_SECTION: self._skills_verdict,
-                    ATTRIBUTES_SECTION: self._attributes_verdict,
-                }
-                if name in verdicts:
-                    verdict = verdicts[name](panel)
-                    indicator.set_state(verdict["state"], verdict["reason"])
-                elif TREAT_UNBUILT_SECTIONS_AS_READY:
-                    indicator.set_state("amber", "Not built yet (counted as ready)")
-                else:
-                    indicator.set_state("red", "Not built yet")
+                verdict = verdicts[name](panel)
+                indicator.set_state(verdict["state"], verdict["reason"])
         self._update_save_enabled()
 
     def _all_states(self) -> list[str]:
@@ -907,8 +1016,8 @@ class PreFightDataTab(QWidget):
         bout = self._current_bout()
         if bout is None or "red" in self._all_states():
             return
-        career_updates, tendency_updates, skill_updates, attribute_updates = [], [], [], []
-        saved: dict[str, list[str]] = {ATTRIBUTES_SECTION: [], SKILLS_SECTION: [], TENDENCY_SECTION: [], CAREER_SECTION: []}
+        career_updates, tendency_updates, skill_updates, attribute_updates, profile_updates = [], [], [], [], []
+        saved: dict[str, list[str]] = {name: [] for name in SECTIONS}
         for panel, indicators, fighter_id, name in (
             (self.red, self.red_indicators, bout["red_fighter_id"], bout["red_name"]),
             (self.blue, self.blue_indicators, bout["blue_fighter_id"], bout["blue_name"]),
@@ -925,11 +1034,14 @@ class PreFightDataTab(QWidget):
             if indicators[ATTRIBUTES_SECTION].state == "green":
                 attribute_updates.append((fighter_id, panel.attributes_values()))
                 saved[ATTRIBUTES_SECTION].append(name)
-        if not (career_updates or tendency_updates or skill_updates or attribute_updates):
+            if indicators[PROFILE_SECTION].state == "green":
+                profile_updates.append((bout["bout_id"], fighter_id))   # the API reads the profile itself
+                saved[PROFILE_SECTION].append(name)
+        if not (career_updates or tendency_updates or skill_updates or attribute_updates or profile_updates):
             self.status_label.setText("Nothing to save: every section is unchanged.")
             return
         try:
-            self.api.save_prefight_data(career_updates, tendency_updates, skill_updates, attribute_updates)
+            self.api.save_prefight_data(career_updates, tendency_updates, skill_updates, attribute_updates, profile_updates)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot save", str(exc))
             return

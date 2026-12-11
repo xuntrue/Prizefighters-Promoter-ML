@@ -57,6 +57,7 @@ def main() -> int:
             names.append(name)
         print(f"OK: built and refreshed {len(names)} tabs: {', '.join(names)}")
         check_prefight_tendencies(dict(window.tabs._tabs)["Pre-fight Data"], api, main_bout)
+        check_prefight_profile(dict(window.tabs._tabs)["Pre-fight Data"], api, main_bout)
         check_prefight_skills(dict(window.tabs._tabs)["Pre-fight Data"], api, under)   # fighters with nothing saved yet
         check_prefight_attributes(dict(window.tabs._tabs)["Pre-fight Data"], api, prelim)
         return 0
@@ -66,8 +67,6 @@ def main() -> int:
 
 def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     """Drive the Tendencies section like a user would: slider, spin box, indicators, save, clear."""
-    import ui.tabs.prefight_data_tab as module
-
     tab.bout_combo.setCurrentIndex(tab.bout_combo.findData(bout_id))
     red, blue = tab.red.tendency_rows, tab.blue.tendency_rows
     assert len(red) == 9 and all(row.value() == 50 for row in red.values())
@@ -79,12 +78,11 @@ def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     blue["counter_aggressive_second_half"].spin.setValue(87)      # type an exact value: the slider follows
     assert blue["counter_aggressive_second_half"].slider.value() == 87
     assert tab.red_indicators["Tendencies"].state == "green" and tab.blue_indicators["Tendencies"].state == "green"
-    assert not tab.save_button.isEnabled()                         # Profile/Attributes/Skills are still red
+    assert not tab.save_button.isEnabled()                         # Attributes are still red (all 0.5)
 
-    module.TREAT_UNBUILT_SECTIONS_AS_READY = True                   # pretend they're built, to try Save
-    tab.red.skills_form.level_spin.setValue(1)                     # Skills starts red too: give both a level
+    tab.red.skills_form.level_spin.setValue(1)                     # (debut fighters: their skills could stay as they are)
     tab.blue.skills_form.level_spin.setValue(2)
-    for panel in (tab.red, tab.blue):                              # ... and Attributes
+    for panel in (tab.red, tab.blue):                              # Attributes start red: enter one
         panel.attributes_form.spins["chin"].setValue(6.0)
     tab.save_button.click()
     assert [api.get_tendencies(f).body_head for f in (tab._current_bout()["red_fighter_id"],)] == [30]
@@ -97,20 +95,46 @@ def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     assert tab.red_indicators["Tendencies"].state == "green"
     tab.clear_button.click()                                       # Clear puts the loaded record back
     assert red["speed_power"].value() == 50 and tab.red_indicators["Tendencies"].state == "amber"
-    module.TREAT_UNBUILT_SECTIONS_AS_READY = False
     print("OK: pre-fight Tendencies: Clear goes back to the loaded record (amber).")
+
+
+def check_prefight_profile(tab, api, bout_id: int) -> None:
+    """The tale of the tape: read-only, champion in gold, rank, debut; saved with the pre-fight data (amber now)."""
+    import ui.tabs.prefight_data_tab as module
+
+    tab.bout_combo.setCurrentIndex(tab.bout_combo.findData(bout_id))
+    red, blue = tab.red.profile_view.values, tab.blue.profile_view.values
+    assert "CHAMPION" in red["Rank"].text() and module.CHAMPION_COLOUR in red["Rank"].text()
+    assert blue["Rank"].text() == "#2"
+    assert "debut" in red["Record"].text() and module.DEBUT_COLOUR in red["Record"].text()
+    spins = tab.red.profile_view.spins
+    assert spins["Weight"].value() == 147 and spins["Reach"].value() == 66
+    assert not spins["Weight"].isEnabled() and not spins["Reach"].isEnabled()
+    assert red["Age"].text() == "36 years, 11 months", red["Age"].text()     # born 1 Jan 1990, today 7 Dec 2026
+    assert "Welterweight rankings" in tab.red.profile_view.source.text()
+    assert tab.red_indicators["Profile"].state == "amber"          # saved by the Tendencies check's Save
+    saved = api.get_bout_profiles(bout_id)
+    assert [(r["rank"], r["is_champion"], r["age_months"]) for r in saved] == [(1, 1, 443), (2, 0, 431)], saved
+
+    sample = api.get_prefight_profile_baseline(bout_id, tab._current_bout()["red_fighter_id"]).current
+    from dataclasses import replace
+    html = module.record_html(replace(sample, wins=12, losses=3, draws=1, ko_wins=9))
+    assert all(x in html for x in (">12<", ">3<", ">1<", ", 9 KO", module.WINS_COLOUR, module.LOSSES_COLOUR, module.DRAWS_COLOUR))
+    assert module.DRAWS_COLOUR not in module.record_html(replace(sample, wins=12, losses=3, draws=0, ko_wins=9))
+    assert module.rank_html(replace(sample, is_champion=False, rank=None)) == "-"
+    print("OK: pre-fight Profile: champion, rank, debut, weight, reach, age; saved with the bout (amber); "
+          "record colours and draws only when there are some.")
 
 
 def check_prefight_attributes(tab, api, bout_id: int) -> None:
     """Drive the Attributes section: 0.5 start, snapping to halves, bar colour bands, save, clear."""
-    import ui.tabs.prefight_data_tab as module
-
     tab.bout_combo.setCurrentIndex(tab.bout_combo.findData(bout_id))
     form = tab.red.attributes_form
     red_id = tab._current_bout()["red_fighter_id"]
     assert len(form.spins) == 11 and form.values() == Attributes()      # fighter 4: nothing recorded
     assert tab.red_indicators["Attributes"].state == "red" and "starts at 0.5" in tab.red.attributes_note.text()
 
+    import ui.tabs.prefight_data_tab as module
     colours = {}
     for value in (3.5, 4.0, 7.0, 7.5, 9.5, 10.0):
         form.spins["speed"].setValue(value)
@@ -120,7 +144,6 @@ def check_prefight_attributes(tab, api, bout_id: int) -> None:
     assert form.spins["cross"].value() == 6.5 and form.bars["cross"].value == 6.5
     assert tab.red_indicators["Attributes"].state == "green"
 
-    module.TREAT_UNBUILT_SECTIONS_AS_READY = True
     for panel in (tab.red, tab.blue):                              # the other built sections start red too
         panel.skills_form.level_spin.setValue(1)
         panel.tendency_rows["body_head"].spin.setValue(20)
@@ -132,18 +155,16 @@ def check_prefight_attributes(tab, api, bout_id: int) -> None:
     form.spins["chin"].setValue(8.0)
     tab.clear_button.click()
     assert form.values() == saved and tab.red_indicators["Attributes"].state == "amber"
-    module.TREAT_UNBUILT_SECTIONS_AS_READY = False
     print(f"OK: pre-fight Attributes: 0.5 start, half steps, colour bands, save -> amber, clear. "
           f"Status: {tab.status_label.text()}")
 
 
 def check_prefight_skills(tab, api, bout_id: int) -> None:
     """Drive the Skills section: XP range per level, level 10 / trait level 5 locks, trait groups in order."""
-    import ui.tabs.prefight_data_tab as module
-
     tab.bout_combo.setCurrentIndex(tab.bout_combo.findData(bout_id))
     form = tab.red.skills_form
-    assert tab.red_indicators["Skills"].state == "red"            # nothing recorded: level 0, no traits
+    assert tab.red_indicators["Skills"].state == "green"          # a debut fighter: level 0, no traits is right
+    assert "Debut" in tab.red_indicators["Skills"].toolTip()
     assert form.values() == Skills() and "level 0" in tab.red.skills_note.text()
     assert form.xp_spin._hi == 100 and form.xp_bar.text() == "0 / 100"
     assert not form.trait_combos[1].isEnabled() and not form.trait_level_spins[0].isEnabled()
@@ -172,7 +193,6 @@ def check_prefight_skills(tab, api, bout_id: int) -> None:
     xps[0].setValue(7)
     assert form.values() == Skills(10, 1000, (SignatureTrait("Rage", 2, 7), None, None, None))
 
-    module.TREAT_UNBUILT_SECTIONS_AS_READY = True
     for panel in (tab.red, tab.blue):                              # their tendencies and attributes start red too
         panel.tendency_rows["body_head"].spin.setValue(10)
         panel.attributes_form.spins["jab"].setValue(3.0)
@@ -182,7 +202,6 @@ def check_prefight_skills(tab, api, bout_id: int) -> None:
     assert api.get_skills(red_id) == Skills(10, 1000, (SignatureTrait("Rage", 2, 7), None, None, None)), api.get_skills(red_id)
     assert tab.red_indicators["Skills"].state == "amber" and "Loaded from the record" in tab.red.skills_note.text()
     assert form.values() == api.get_skills(red_id)                 # reloaded from the database as saved
-    module.TREAT_UNBUILT_SECTIONS_AS_READY = False
     print(f"OK: pre-fight Skills: XP ranges, level-10 and trait-level-5 locks, trait groups in order, save -> amber. "
           f"Status: {tab.status_label.text()}")
 

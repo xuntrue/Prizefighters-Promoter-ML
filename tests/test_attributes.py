@@ -179,6 +179,7 @@ def test_upgrade_from_version_13_keeps_data():
         w.api.add_skills(f, Skills(4, 120))
         with sqlite3.connect(w.api._db_path) as conn:
             conn.execute("DROP TABLE attributes")
+            conn.execute("DROP TABLE IF EXISTS prefight_profiles")  # (version 15) did not exist then
             conn.execute("PRAGMA user_version = 13")
         _reopen_and_compare(w, "from v13")
         assert w.api.get_skills(f) == Skills(4, 120)

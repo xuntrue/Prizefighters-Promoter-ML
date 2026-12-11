@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` can
 
 from api import database                                            # noqa: E402
 from api.PrizeFighterAPI import (                                   # noqa: E402
-    PrizefighterAPI, SignatureTrait, Skills, Tendencies, max_xp_for_level, xp_bar_length,
+    FighterRecord, NewFighter, PrizefighterAPI, SignatureTrait, Skills, Tendencies, max_xp_for_level, xp_bar_length,
 )
 from tests.helpers import World                                     # noqa: E402
 
@@ -61,6 +61,15 @@ def expect_value_error(call, label: str) -> str:
         say(f"{label} -> ValueError: {exc}")
         return str(exc)
     raise AssertionError(f"{label} was accepted")
+
+
+def veteran(w: World, record: FighterRecord = FighterRecord(5, 3, 2, 1)) -> int:
+    """A fighter who has already fought (World.fighter signs debut fighters, 0-0-0)."""
+    w._count += 1
+    return w.api.sign_fighter(NewFighter(
+        "Vet", f"Eran{w._count:02d}", "Somewhere", "US", date(1990, 1, 1 + w._count), 147, 66, "Orthodox", "Brawler",
+        record=record,
+    ))
 
 
 def count(w: World) -> int:
@@ -120,7 +129,7 @@ def test_new_fighter_starts_at_the_minimums_and_is_red_until_changed():
     """No record: level 0, 0 XP, no traits, red. Any allowed change is green; a broken rule is red."""
     w = World()
     try:
-        f = w.fighter("US")
+        f = veteran(w)
         base = w.api.get_prefight_skills_baseline(f)
         assert base.loaded == Skills() == Skills(0, 0, NONE4) and not base.has_recent_record
         assert w.api.get_skills(f) is None
@@ -155,7 +164,7 @@ def test_record_older_than_a_year_is_ignored():
     """A record older than an in-game year: the form starts at the minimums (red), its date still known."""
     w = World()
     try:
-        f = w.fighter("US")
+        f = veteran(w)
         w.api.add_skills(f, VETERAN)
         w.api.set_in_game_date(date(2027, 12, 6))
         assert w.api.get_prefight_skills_baseline(f).has_recent_record        # exactly a year: still recent
@@ -171,7 +180,7 @@ def test_unchanged_or_invalid_saves_are_refused_and_saves_are_atomic():
     """Saving an unchanged record is refused; one bad section stops tendencies being saved too."""
     w = World()
     try:
-        f = w.fighter("US")
+        f = veteran(w)
         expect_value_error(lambda: w.api.save_prefight_data(skill_updates=[(f, Skills())]), "unchanged minimums")
         expect_value_error(lambda: w.api.save_prefight_data(
             tendency_updates=[(f, replace(Tendencies(), body_head=10))],
@@ -209,6 +218,25 @@ def test_database_checks_back_up_the_rules():
         w.close()
 
 
+def test_debut_fighter_can_save_the_minimums():
+    """A debut fighter (0-0-0) really is level 0 with no traits: unchanged is GREEN and can be saved.
+    A loss, a win or a draw on the record ends the exception."""
+    w = World()
+    try:
+        debut = w.fighter("US")
+        assert w.api.get_prefight_skills_baseline(debut).is_debut
+        assert verdict(w, debut, Skills()) == "green"
+        w.api.save_prefight_data(skill_updates=[(debut, Skills())])
+        assert w.api.get_skills(debut) == Skills()
+        assert verdict(w, debut, Skills()) == "amber"                 # saved and recent: nothing new to save
+        for record in (FighterRecord(0, 0, 1, 0), FighterRecord(0, 0, 0, 1), FighterRecord(1, 0, 0, 0)):   # (wins, ko, losses, draws)
+            f = veteran(w, record)
+            assert not w.api.get_prefight_skills_baseline(f).is_debut
+            assert verdict(w, f, Skills()) == "red", record
+    finally:
+        w.close()
+
+
 # --------------------------------------------------------------------------- #
 # Upgrading an existing database
 # --------------------------------------------------------------------------- #
@@ -241,6 +269,8 @@ def test_upgrade_from_version_12_keeps_data():
         w.api.add_tendencies(f, replace(Tendencies(), body_head=5))
         with sqlite3.connect(w.api._db_path) as conn:
             conn.execute("DROP TABLE skills")
+            conn.execute("DROP TABLE IF EXISTS attributes")       # (version 14) did not exist at 12 either
+            conn.execute("DROP TABLE IF EXISTS prefight_profiles")  # (version 15) nor this
             conn.execute("PRAGMA user_version = 12")
         _reopen_and_compare(w, "from v12")
         assert w.api.get_tendencies(f).body_head == 5

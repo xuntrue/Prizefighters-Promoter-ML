@@ -34,7 +34,8 @@ DB_FILENAME = "prizefighters.db"
 #  12: + tendencies
 #  13: + skills
 #  14: + attributes
-SCHEMA_VERSION = 14
+#  15: + prefight_profiles
+SCHEMA_VERSION = 15
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -185,6 +186,35 @@ CREATE TABLE IF NOT EXISTS attributes (
 )
 """
 _ATTRIBUTES_INDEX = "CREATE INDEX IF NOT EXISTS idx_attributes_fighter ON attributes (fighter_id, attribute_id)"
+
+# Pre-fight "tale of the tape" per bout and fighter: copied from the database when the pre-fight data is
+# saved (record, weight, reach, age in months, rank in the bout division's latest ranking). Append-only.
+# ranking_id has no foreign key on purpose: a ranking snapshot can be deleted to redo a month.
+_PREFIGHT_PROFILES_SQL = """
+CREATE TABLE IF NOT EXISTS prefight_profiles (
+    profile_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    bout_id               INTEGER NOT NULL REFERENCES bouts (bout_id) ON DELETE CASCADE,
+    fighter_id            INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    wins                  INTEGER NOT NULL CHECK (wins >= 0),
+    losses                INTEGER NOT NULL CHECK (losses >= 0),
+    draws                 INTEGER NOT NULL CHECK (draws >= 0),
+    ko_wins               INTEGER NOT NULL CHECK (ko_wins >= 0),
+    weight_lbs            INTEGER NOT NULL,
+    reach_in              INTEGER NOT NULL,
+    age_months            INTEGER NOT NULL CHECK (age_months >= 0),   -- completed months at the in-game date
+    rank                  INTEGER CHECK (rank BETWEEN 1 AND 10),       -- NULL = not ranked
+    is_champion           INTEGER NOT NULL CHECK (is_champion IN (0, 1)),
+    ranking_id            INTEGER,                                     -- the snapshot used; NULL = none existed
+    recorded_in_game_date TEXT NOT NULL,
+    recorded_real_date    TEXT NOT NULL,
+    CHECK (ko_wins <= wins)
+)
+"""
+_PREFIGHT_PROFILES_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_prefight_profiles_bout ON prefight_profiles (bout_id, fighter_id)",
+    "CREATE INDEX IF NOT EXISTS idx_prefight_profiles_fighter ON prefight_profiles (fighter_id)",
+)
+_PREFIGHT_PROFILES_INDEXES_SQL = ";\n".join(_PREFIGHT_PROFILES_INDEXES)
 
 # Monthly top-10 snapshots. weight_class_id is deliberately NOT a foreign key (and the name is
 # copied): history must survive the division being deleted. add_weight_class never reuses an id
@@ -449,6 +479,10 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_ATTRIBUTES_INDEX};
 
+{_PREFIGHT_PROFILES_SQL};
+
+{_PREFIGHT_PROFILES_INDEXES_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -567,6 +601,11 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         # No backfill: a fighter's first attributes snapshot is entered on the pre-fight tab.
         conn.execute(_ATTRIBUTES_SQL)
         conn.execute(_ATTRIBUTES_INDEX)
+    if version < 15:
+        # No backfill: profiles are written when a bout's pre-fight data is saved.
+        conn.execute(_PREFIGHT_PROFILES_SQL)
+        for statement in _PREFIGHT_PROFILES_INDEXES:
+            conn.execute(statement)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
