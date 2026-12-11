@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -22,23 +23,38 @@ from PySide6.QtWidgets import (
 
 from api.PrizeFighterAPI import (
     CAREER_STAT_FIELDS,
+    MAX_LEVEL,
+    MAX_TRAIT_LEVEL,
+    MAX_TRAIT_XP,
+    MIN_LEVEL,
+    MIN_TRAIT_LEVEL,
+    MIN_TRAIT_XP,
+    MIN_XP,
+    SIGNATURE_TRAIT_GROUPS,
     TENDENCY_MAX,
     TENDENCY_MIN,
     TENDENCY_PAIRS,
     CareerStatistics,
     PrefightBaseline,
     PrizefighterAPI,
+    SignatureTrait,
+    Skills,
+    SkillsBaseline,
     Tendencies,
     TendencyBaseline,
+    max_xp_for_level,
+    xp_bar_length,
 )
 
 SECTIONS = ("Profile", "Attributes", "Skills", "Tendencies", "Career statistics")
 CAREER_SECTION = "Career statistics"
 TENDENCY_SECTION = "Tendencies"
+SKILLS_SECTION = "Skills"
+NO_TRAIT = "(none)"
 RED_COLOUR, BLUE_COLOUR = "#d32f2f", "#1976d2"
 
-# While Profile, Attributes and Skills are unbuilt their indicators are red, which keeps Save disabled.
-# Flip this to True to count them as ready (amber) and try saving career statistics and tendencies.
+# While Profile and Attributes are unbuilt their indicators are red, which keeps Save disabled.
+# Flip this to True to count them as ready (amber) and try saving the built sections.
 TREAT_UNBUILT_SECTIONS_AS_READY = False
 
 STATE_COLOURS = {"red": "#d32f2f", "amber": "#f9a825", "green": "#2e7d32"}
@@ -123,6 +139,204 @@ class TendencyRow:
             widget.blockSignals(False)
 
 
+class XpBar(QWidget):
+    """XP progress within a level, e.g. 340 / 400: a filled bar with a tick at every tenth.
+
+    Drawn by hand (QProgressBar has no ticks). The fill turns gold when the bar is full at the top level.
+    """
+
+    TICKS = 10
+    FILL, FULL, TRACK, EDGE = "#1976d2", "#f9a825", "#e6e6e6", "#8a8a8a"
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.value, self.maximum, self.maxed = 0, 1, False
+        self.setMinimumSize(140, 22)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt's name
+        return QSize(220, 22)
+
+    def set_progress(self, value: int, maximum: int, maxed: bool = False) -> None:
+        """Show value / maximum; `maxed` = top level reached (the bar stays full)."""
+        self.value, self.maximum, self.maxed = value, max(maximum, 1), maxed
+        self.setToolTip(f"{self.text()} XP" + ("  (top level: the bar stays full)" if maxed else ""))
+        self.update()
+
+    def text(self) -> str:
+        return f"{self.value} / {self.maximum}"
+
+    def setEnabled(self, enabled: bool) -> None:  # noqa: N802 - Qt's name; repaint greyed out
+        super().setEnabled(enabled)
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt's name
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bar = self.rect().adjusted(1, 1, -2, -2)
+        enabled = self.isEnabled()
+        painter.setPen(QPen(QColor(self.EDGE)))
+        painter.setBrush(QColor(self.TRACK))
+        painter.drawRoundedRect(bar, 4, 4)
+        filled = round(bar.width() * min(self.value, self.maximum) / self.maximum)
+        if filled > 0 and enabled:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(self.FULL if self.maxed else self.FILL))
+            painter.drawRoundedRect(QRect(bar.left(), bar.top(), filled, bar.height()), 4, 4)
+        painter.setPen(QPen(QColor(self.EDGE), 1))
+        for i in range(1, self.TICKS):                   # short ticks on the top and bottom edges
+            x = bar.left() + round(bar.width() * i / self.TICKS)
+            length = 6 if i == self.TICKS // 2 else 4    # the middle tick a little longer
+            painter.drawLine(x, bar.top(), x, bar.top() + length)
+            painter.drawLine(x, bar.bottom() - length, x, bar.bottom())
+        painter.setPen(QColor("#202020" if enabled else "#9a9a9a"))
+        painter.drawText(bar, Qt.AlignmentFlag.AlignCenter, self.text() if enabled else "")
+        painter.end()
+
+
+class SkillsForm(QWidget):
+    """Experience level + XP, and the four signature-trait groups, each with its own level, XP and bar.
+
+    Rules shown by the form (the API checks them again):
+    * XP runs 0 .. max_xp_for_level(level); at level 10 it is fixed at 1000 (the spin box is disabled);
+    * a trait group is only enabled when the previous group has a trait; clearing a group clears the
+      groups after it;
+    * a trait's XP runs 0-10; at trait level 5 it is fixed at 10.
+    `on_change` is called once per user change.
+    """
+
+    def __init__(self, on_change, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._on_change = on_change
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        experience = QGridLayout()
+        experience.setColumnStretch(4, 1)
+        self.level_spin = QSpinBox()
+        self.level_spin.setRange(MIN_LEVEL, MAX_LEVEL)
+        self.xp_spin = QSpinBox()
+        self.xp_bar = XpBar()
+        experience.addWidget(QLabel("Level"), 0, 0)
+        experience.addWidget(self.level_spin, 0, 1)
+        experience.addWidget(QLabel("XP"), 0, 2)
+        experience.addWidget(self.xp_spin, 0, 3)
+        experience.addWidget(self.xp_bar, 0, 4)
+        layout.addLayout(experience)
+
+        caption = QLabel("Signature traits")
+        caption.setStyleSheet("font-weight: bold; margin-top: 10px;")
+        layout.addWidget(caption)
+        traits = QGridLayout()
+        traits.setColumnStretch(6, 1)
+        self.trait_combos: list[QComboBox] = []
+        self.trait_level_spins: list[QSpinBox] = []
+        self.trait_xp_spins: list[QSpinBox] = []
+        self.trait_bars: list[XpBar] = []
+        for row, (group, names) in enumerate(SIGNATURE_TRAIT_GROUPS.items()):
+            combo = QComboBox()
+            combo.addItem(NO_TRAIT, None)
+            for name in names:
+                combo.addItem(name, name)
+            level, xp, bar = QSpinBox(), QSpinBox(), XpBar()
+            level.setRange(MIN_TRAIT_LEVEL, MAX_TRAIT_LEVEL)
+            xp.setRange(MIN_TRAIT_XP, MAX_TRAIT_XP)
+            traits.addWidget(QLabel(f"Group {row + 1}"), row, 0)
+            traits.addWidget(combo, row, 1)
+            traits.addWidget(QLabel("Lv"), row, 2)
+            traits.addWidget(level, row, 3)
+            traits.addWidget(QLabel("XP"), row, 4)
+            traits.addWidget(xp, row, 5)
+            traits.addWidget(bar, row, 6)
+            combo.currentIndexChanged.connect(lambda _i, n=row: self._trait_chosen(n))
+            level.valueChanged.connect(self._user_changed)
+            xp.valueChanged.connect(self._user_changed)
+            self.trait_combos.append(combo)
+            self.trait_level_spins.append(level)
+            self.trait_xp_spins.append(xp)
+            self.trait_bars.append(bar)
+        layout.addLayout(traits)
+
+        self.level_spin.valueChanged.connect(self._user_changed)
+        self.xp_spin.valueChanged.connect(self._user_changed)
+        self.set_values(Skills())
+
+    # ---- keeping the widgets consistent ----------------------------------
+    def _all_spins(self) -> list[QSpinBox]:
+        return [self.level_spin, self.xp_spin, *self.trait_level_spins, *self.trait_xp_spins]
+
+    def _apply_rules(self) -> None:
+        """Ranges, fixed values at the top levels, enabled groups and the bars. Emits nothing."""
+        for spin in self._all_spins():
+            spin.blockSignals(True)
+        for combo in self.trait_combos:
+            combo.blockSignals(True)
+
+        level = self.level_spin.value()
+        if level == MAX_LEVEL:
+            self.xp_spin.setRange(xp_bar_length(MAX_LEVEL), xp_bar_length(MAX_LEVEL))
+        else:
+            self.xp_spin.setRange(MIN_XP, max_xp_for_level(level))
+        self.xp_spin.setEnabled(level != MAX_LEVEL)
+        self.xp_bar.set_progress(self.xp_spin.value(), xp_bar_length(level), maxed=level == MAX_LEVEL)
+
+        previous_has_trait = True
+        for combo, level_spin, xp_spin, bar in zip(
+            self.trait_combos, self.trait_level_spins, self.trait_xp_spins, self.trait_bars
+        ):
+            if not previous_has_trait and combo.currentIndex() != 0:
+                combo.setCurrentIndex(0)                  # no gaps: clearing a group clears the later ones
+            combo.setEnabled(previous_has_trait)
+            has_trait = combo.currentData() is not None
+            if not has_trait:
+                level_spin.setValue(MIN_TRAIT_LEVEL)
+                xp_spin.setValue(MIN_TRAIT_XP)
+            top = level_spin.value() == MAX_TRAIT_LEVEL
+            if top:
+                xp_spin.setValue(MAX_TRAIT_XP)
+            level_spin.setEnabled(has_trait)
+            xp_spin.setEnabled(has_trait and not top)
+            bar.setEnabled(has_trait)
+            bar.set_progress(xp_spin.value(), MAX_TRAIT_XP, maxed=top)
+            previous_has_trait = has_trait
+
+        for spin in self._all_spins():
+            spin.blockSignals(False)
+        for combo in self.trait_combos:
+            combo.blockSignals(False)
+
+    def _trait_chosen(self, _n: int) -> None:
+        self._user_changed()
+
+    def _user_changed(self, *_args) -> None:
+        self._apply_rules()
+        self._on_change()
+
+    # ---- values ------------------------------------------------------------
+    def values(self) -> Skills:
+        traits = tuple(
+            None if combo.currentData() is None else SignatureTrait(combo.currentData(), level.value(), xp.value())
+            for combo, level, xp in zip(self.trait_combos, self.trait_level_spins, self.trait_xp_spins)
+        )
+        return Skills(self.level_spin.value(), self.xp_spin.value(), traits)
+
+    def set_values(self, skills: Skills) -> None:
+        """Show a snapshot without reporting a change (used when loading)."""
+        for widget in (*self._all_spins(), *self.trait_combos):
+            widget.blockSignals(True)
+        self.level_spin.setValue(skills.level)
+        self._apply_rules()                               # sets the XP range for this level first
+        for widget in (*self._all_spins(), *self.trait_combos):
+            widget.blockSignals(True)
+        self.xp_spin.setValue(skills.xp)
+        for combo, level, xp, trait in zip(self.trait_combos, self.trait_level_spins, self.trait_xp_spins, skills.traits):
+            combo.setCurrentIndex(0 if trait is None else max(combo.findData(trait.name), 0))
+            level.setValue(trait.level if trait else MIN_TRAIT_LEVEL)
+            xp.setValue(trait.xp if trait else MIN_TRAIT_XP)
+        for widget in (*self._all_spins(), *self.trait_combos):
+            widget.blockSignals(False)
+        self._apply_rules()
+
+
 class CornerPanel(QGroupBox):
     """One fighter's data for the selected bout, split over five small tabs."""
 
@@ -132,6 +346,7 @@ class CornerPanel(QGroupBox):
         self.career_spins: dict[str, QSpinBox] = {}
         self.tendency_baseline: TendencyBaseline | None = None   # what the tendencies were loaded with
         self.tendency_rows: dict[str, TendencyRow] = {}
+        self.skills_baseline: SkillsBaseline | None = None         # what the skills were loaded with
         self._change_callbacks: list = []
 
         layout = QVBoxLayout(self)
@@ -163,6 +378,12 @@ class CornerPanel(QGroupBox):
             self.career_note = QLabel("")
             self.career_note.setWordWrap(True)
             layout.addWidget(self.career_note)
+        elif name == SKILLS_SECTION:
+            self.skills_form = SkillsForm(self._changed)
+            layout.addWidget(self.skills_form)
+            self.skills_note = QLabel("")
+            self.skills_note.setWordWrap(True)
+            layout.addWidget(self.skills_note)
         elif name == TENDENCY_SECTION:
             layout.addLayout(self._build_tendencies())
             self.tendency_note = QLabel("")
@@ -266,11 +487,40 @@ class CornerPanel(QGroupBox):
     def reset_tendencies(self) -> None:
         self.load_tendencies(self.tendency_baseline)
 
-    # ---- both --------------------------------------------------------------
+    # ---- skills ------------------------------------------------------------
+    def load_skills(self, baseline: SkillsBaseline | None) -> None:
+        """Fill the skills from a baseline (None = no bout selected: the minimums) and say where they came from."""
+        self.skills_baseline = baseline
+        self.skills_form.set_values(baseline.loaded if baseline else Skills())
+        if baseline is None:
+            self.skills_note.setText("")
+        elif baseline.has_recent_record:
+            self.skills_note.setText(
+                f"Loaded from the record of {_short_date(baseline.latest_recorded_on)} (within the last in-game year)."
+            )
+        elif baseline.latest_recorded_on:
+            self.skills_note.setText(
+                f"The last record ({_short_date(baseline.latest_recorded_on)}) is older than an in-game year, so the "
+                f"form starts at level 0 with no traits. Enter the fighter's current level, XP and traits."
+            )
+        else:
+            self.skills_note.setText(
+                "No skills recorded yet: the form starts at level 0 with no traits. "
+                "Enter the fighter's current level, XP and traits."
+            )
+
+    def skills_values(self) -> Skills:
+        return self.skills_form.values()
+
+    def reset_skills(self) -> None:
+        self.load_skills(self.skills_baseline)
+
+    # ---- all sections --------------------------------------------------------
     def clear(self) -> None:
         """Reset this corner's built sections to what they were loaded with."""
         self.reset_career()
         self.reset_tendencies()
+        self.reset_skills()
 
     def on_changed(self, callback) -> None:
         """Call `callback` whenever any field on this panel changes."""
@@ -413,7 +663,7 @@ class PreFightDataTab(QWidget):
         self.next_button.setEnabled(0 <= self.bout_combo.currentIndex() < self.bout_combo.count() - 1)
 
     def _load_panels(self, bout: dict | None) -> None:
-        """Show a bout: each fighter's name, career statistics and tendencies, loaded fresh from the database."""
+        """Show a bout: each fighter's name and every built section, loaded fresh from the database."""
         self._loaded_bout_id = bout["bout_id"] if bout else None
         if bout is None:
             self.red.set_fighter("No bout selected", active=False)
@@ -422,6 +672,8 @@ class PreFightDataTab(QWidget):
             self.blue.load_career(None)
             self.red.load_tendencies(None)
             self.blue.load_tendencies(None)
+            self.red.load_skills(None)
+            self.blue.load_skills(None)
         else:
             self.red.set_fighter(f"{bout['red_name']}  (#{bout['red_fighter_id']})", active=True)
             self.blue.set_fighter(f"{bout['blue_name']}  (#{bout['blue_fighter_id']})", active=True)
@@ -429,6 +681,8 @@ class PreFightDataTab(QWidget):
             self.blue.load_career(self.api.get_prefight_career_baseline(bout["blue_fighter_id"]))
             self.red.load_tendencies(self.api.get_prefight_tendency_baseline(bout["red_fighter_id"]))
             self.blue.load_tendencies(self.api.get_prefight_tendency_baseline(bout["blue_fighter_id"]))
+            self.red.load_skills(self.api.get_prefight_skills_baseline(bout["red_fighter_id"]))
+            self.blue.load_skills(self.api.get_prefight_skills_baseline(bout["blue_fighter_id"]))
         self.refresh_indicators()
 
     # ------------------------------------------------------------------ #
@@ -444,12 +698,22 @@ class PreFightDataTab(QWidget):
             return {"state": "red", "reason": "No bout selected."}
         return self.api.evaluate_tendency_update(panel.tendency_baseline, panel.tendency_values())
 
+    def _skills_verdict(self, panel: CornerPanel) -> dict:
+        if panel.skills_baseline is None:
+            return {"state": "red", "reason": "No bout selected."}
+        return self.api.evaluate_skills_update(panel.skills_baseline, panel.skills_values())
+
     def refresh_indicators(self) -> None:
         """Built sections follow their API rules; the unbuilt ones are red (or amber, see the flag)."""
         for panel, indicators in ((self.red, self.red_indicators), (self.blue, self.blue_indicators)):
             for name, indicator in indicators.items():
-                if name in (CAREER_SECTION, TENDENCY_SECTION):
-                    verdict = self._career_verdict(panel) if name == CAREER_SECTION else self._tendency_verdict(panel)
+                verdicts = {
+                    CAREER_SECTION: self._career_verdict,
+                    TENDENCY_SECTION: self._tendency_verdict,
+                    SKILLS_SECTION: self._skills_verdict,
+                }
+                if name in verdicts:
+                    verdict = verdicts[name](panel)
                     indicator.set_state(verdict["state"], verdict["reason"])
                 elif TREAT_UNBUILT_SECTIONS_AS_READY:
                     indicator.set_state("amber", "Not built yet (counted as ready)")
@@ -476,8 +740,8 @@ class PreFightDataTab(QWidget):
         bout = self._current_bout()
         if bout is None or "red" in self._all_states():
             return
-        career_updates, tendency_updates = [], []
-        saved: dict[str, list[str]] = {CAREER_SECTION: [], TENDENCY_SECTION: []}
+        career_updates, tendency_updates, skill_updates = [], [], []
+        saved: dict[str, list[str]] = {SKILLS_SECTION: [], TENDENCY_SECTION: [], CAREER_SECTION: []}
         for panel, indicators, fighter_id, name in (
             (self.red, self.red_indicators, bout["red_fighter_id"], bout["red_name"]),
             (self.blue, self.blue_indicators, bout["blue_fighter_id"], bout["blue_name"]),
@@ -488,11 +752,14 @@ class PreFightDataTab(QWidget):
             if indicators[TENDENCY_SECTION].state == "green":
                 tendency_updates.append((fighter_id, panel.tendency_values()))
                 saved[TENDENCY_SECTION].append(name)
-        if not career_updates and not tendency_updates:
+            if indicators[SKILLS_SECTION].state == "green":
+                skill_updates.append((fighter_id, panel.skills_values()))
+                saved[SKILLS_SECTION].append(name)
+        if not career_updates and not tendency_updates and not skill_updates:
             self.status_label.setText("Nothing to save: every section is unchanged.")
             return
         try:
-            self.api.save_prefight_data(career_updates, tendency_updates)
+            self.api.save_prefight_data(career_updates, tendency_updates, skill_updates)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot save", str(exc))
             return

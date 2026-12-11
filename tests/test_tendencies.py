@@ -247,7 +247,7 @@ def _reopen_and_compare(w: World, label: str) -> None:
     fresh = _fresh_table_sql()
     say(f"{label}: now version {version}; tendencies table and index present: "
         f"{'tendencies' in upgraded and 'idx_tendencies_fighter' in upgraded}")
-    assert version == database.SCHEMA_VERSION == 12
+    assert version == database.SCHEMA_VERSION >= 12
     for name in ("tendencies", "idx_tendencies_fighter"):
         assert upgraded.get(name) == fresh[name], f"{name} differs from a fresh database"
 
@@ -259,6 +259,7 @@ def test_upgrade_from_version_11_keeps_data():
         f = w.fighter("US", fans=1234)
         with sqlite3.connect(w.api._db_path) as conn:
             conn.execute("DROP TABLE tendencies")                 # also drops its index
+            conn.execute("DROP TABLE IF EXISTS skills")           # (version 13) did not exist at 11 either
             conn.execute("PRAGMA user_version = 11")
         _reopen_and_compare(w, "from v11")
         assert w.api.get_fighter(f)["last_name"].startswith("Fighter")
@@ -270,7 +271,7 @@ def test_upgrade_from_version_11_keeps_data():
 
 
 def test_upgrade_from_version_1():
-    """A version-1 database (fighters, countries, weight classes, game state only) upgrades all the way to 12."""
+    """A version-1 database (fighters, countries, weight classes, game state only) upgrades all the way up."""
     w = World()
     try:
         f = w.fighter("US")

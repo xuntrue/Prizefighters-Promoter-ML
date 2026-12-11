@@ -45,8 +45,9 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 | Arenas from `arenas.csv`; venue selection algorithm | Done (21 hand-checked tests) |
 | Career statistics (append-only history) | Done; refreshed on the pre-fight tab |
 | Fighting tendencies (append-only history, 9 values of 0-100) | Done; entered on the pre-fight tab |
+| Skills: level, XP and signature traits (append-only history) | Done; entered on the pre-fight tab |
 | Monthly division rankings (top 10) and P4P ranking (top 15) | Done |
-| Pre-fight data tab | **Partly built**: layout, navigator, Tendencies and Career statistics sections + indicators + save (both sections in one transaction). The Profile, Attributes and Skills sections are empty placeholders, so **Save is disabled** (see section 12). |
+| Pre-fight data tab | **Partly built**: layout, navigator, Skills, Tendencies and Career statistics sections + indicators + save (all sections in one transaction). The Profile and Attributes sections are empty placeholders, so **Save is disabled** (see section 12). |
 | Recording fight **results** (the `completed` stage) | **Not built** |
 
 **The user's real database** has 104 fighters signed in earlier versions. Their career statistics were deliberately not back-filled, and some of their dates may not be valid game dates (the calendar rules came later). The code tolerates both.
@@ -63,6 +64,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 ```
 python tests/test_arena_selector.py            # 21 venue-selector cases (--quiet, -k name)
 python tests/test_tendencies.py                # 12 tendencies cases: indicator rules, saving, upgrades (--quiet, -k name)
+python tests/test_skills.py                    # 10 skills cases: XP and trait rules, indicator, saving, DB checks, upgrades
 PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refreshes every tab with a fake Qt
 # Windows PowerShell:  $env:PYTHONPATH = "tests/fake_qt"; python tests/ui_smoke_test.py
 ```
@@ -79,11 +81,11 @@ Prizefighters-Promoter-ML/
 ├── api/                     everything except windows
 │   ├── documentation.md     API reference (read it before changing the API)
 │   ├── PrizeFighterAPI.py   THE FACADE: the only module the UI imports
-│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 12), seeds
+│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 13), seeds
 │   ├── game_calendar.py     pure calendar rules
 │   ├── game_state.py        the current in-game date
 │   ├── countries.py, arenas.py        CSV loading and syncing
-│   ├── weight_classes.py, fighters.py, records.py, career_statistics.py, tendencies.py
+│   ├── weight_classes.py, fighters.py, records.py, career_statistics.py, tendencies.py, skills.py
 │   ├── champions.py, bouts.py, cards.py
 │   ├── rankings.py, p4p_rankings.py
 │   └── gyms.py, contracts.py
@@ -93,7 +95,7 @@ Prizefighters-Promoter-ML/
 │   ├── widgets.py           make_table, record_text, GameDatePicker (year/month/week/day -> valid game date)
 │   └── tabs/                add_fighters_tab, edit_fighters_tab, gyms_tab, schedule_bouts_tab, cards_tab,
 │                            prefight_data_tab, rankings_tab, p4p_rankings_tab, settings_tab
-├── tests/                   helpers.py, test_arena_selector.py, test_tendencies.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
+├── tests/                   helpers.py, test_arena_selector.py, test_tendencies.py, test_skills.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
 └── data/                    the user's files (not produced by the assistant)
 ```
 
@@ -135,6 +137,12 @@ Eight numbers per fighter (`punches_thrown, punches_landed, punches_taken, knock
 ### Tendencies
 How a fighter tends to fight, as nine whole numbers from 0 to 100, each between two labels (**0 = pure A, 100 = pure B**, 50 = no preference): Body/Head, Single Punches/Combinations, Speed/Power, Inside/Outside, Block/Dodge, and Counter/Aggressive and Cautious/Reckless **twice**, for the first half and the second half of a bout (the game lets a fighter change approach after half time). Stored as an **append-only history** like career statistics: each save adds a full snapshot with the in-game and real dates. On the pre-fight tab the form loads the newest snapshot from the last in-game year (indicator **amber**); with none, every value starts at 50 (**red**); it turns **green** once the values differ from what was loaded.
 
+### Skills
+- **Experience:** level 0 (a debut fighter) to 10. XP is the progress *within* the level, 0 to `max_xp_for_level(level) = 100 x (level + 1)` (100 at level 0, 1000 at level 9; a full bar not yet levelled up is allowed). At **level 10** the bar does not reset: XP is fixed at **1000/1000**.
+- **Signature traits:** four groups, at most one trait from each; a group can only be filled if the previous one is (no gaps). Group 1: Agile, Extra Padding, Heart, Invigorate, Rage, Recovery, Thick Skin, Warmed Up. Group 2: Body Blows, Combo Puncher, Counter Puncher, Evasive, Hard Core, Iron Jaw. Group 3: Breathing, Exhaust, Fan Favorite, Iron Fists, Show Stopper, Wolverine. Group 4: Rapid Jabs, Liver Shot, Powerful Hooks, Weaving Uppercut.
+- Each trait has its own **level 1-5** and **XP 0-10** (the same bar at every level); at trait **level 5** the bar stays full at **10/10**.
+- Append-only history like tendencies; the defaults are the minimums (level 0, 0 XP, no traits); same red/amber/green rules.
+
 ### Rankings
 Per division, once per game month: the top 10 fighters (best first), restricted to active fighters whose **current weight is within the division's limits**. A snapshot freezes each fighter's record, the belts they held (a lower-division champion can appear in a higher division and keep his belt) and the division's champion. History survives a division being deleted. The workflow is "copy last month's list, edit, record". The **P4P** ranking is the same idea for the whole promotion: top 15, any active fighter, and each entry stores the division the fighter was in at the time.
 
@@ -145,7 +153,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 
 ## 7. Data model at a glance
 
-20 tables: `game_state`, `countries`, `weight_classes`, `fighters`, `records`, `champion`, `bouts`, `career_statistics`, `rankings`, `ranking_entries`, `ranking_entry_belts`, `p4p_rankings`, `p4p_ranking_entries`, `p4p_entry_belts`, `arenas`, `cards`, `card_bouts`, `gyms`, `contracts`, `tendencies`. Columns, constraints, version history and the relationship diagram are in `api/documentation.md` section 7. Patterns: derived rather than stored (weight class minimum, contract status, "active"); snapshot tables copy names and numbers and have no foreign key to `weight_classes`; reference data from CSV files is upserted at startup and never deleted.
+21 tables: `game_state`, `countries`, `weight_classes`, `fighters`, `records`, `champion`, `bouts`, `career_statistics`, `rankings`, `ranking_entries`, `ranking_entry_belts`, `p4p_rankings`, `p4p_ranking_entries`, `p4p_entry_belts`, `arenas`, `cards`, `card_bouts`, `gyms`, `contracts`, `tendencies`, `skills`. Columns, constraints, version history and the relationship diagram are in `api/documentation.md` section 7. Patterns: derived rather than stored (weight class minimum, contract status, "active"); snapshot tables copy names and numbers and have no foreign key to `weight_classes`; reference data from CSV files is upserted at startup and never deleted.
 
 ---
 
@@ -156,10 +164,11 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 - **Gyms.** Left: gym table (with a "Fighters" count of active contracts) and a form to add/save/delete. Right: the selected gym's contracts (checkbox for past ones), and a form to sign a fighter (searchable picker of fighters without a contract; expiration chosen with the `GameDatePicker`, default one year ahead).
 - **Schedule Bouts.** A banner says whether scheduling is open (Mon/Fri). Choose weight class, one of the next 26 Saturdays, rounds (default 10). Red and blue corner pickers sit **side by side** with stats rows below for comparing the two (age, wins, knockouts with %, losses, draws). The Championship checkbox only enables when allowed (with the reason shown) and locks rounds to 12. A table lists all pending bouts; "Cancel selected bout" works for `scheduled` ones.
 - **Cards.** Left: date picker and that date's scheduled bouts (most rounds first, then bout id). Middle buttons: **Main ->**, **Co-main ->**, **Undercard ->**, **Preliminary ->**, **<- Remove**. Right: the card (running order, Move up/down within a category, swapping main/co-main by selecting an on-card bout and pressing the other slot), headline, slogan box, fan base summary, the five venue options with the reason for each, **Save card** (review pop-up) and **Delete card**. An existing card for a date loads for editing.
-- **Pre-fight Data.** Top: bout navigator (bouts that are on a card, with Previous/Next). Left/right: red and blue panels, each with five small tabs (Profile, Attributes, Skills, Tendencies, Career statistics). Bottom: ten indicators (5 per fighter), **Clear** and **Save**. Two tabs work so far:
+- **Pre-fight Data.** Top: bout navigator (bouts that are on a card, with Previous/Next). Left/right: red and blue panels, each with five small tabs (Profile, Attributes, Skills, Tendencies, Career statistics). Bottom: ten indicators (5 per fighter), **Clear** and **Save**. Three tabs work so far:
+  - **Skills**: Level and XP spin boxes with an XP bar (`XpBar`: filled, a tick every tenth, "250 / 400"; gold when full at the top level), then four trait rows: group combo ("(none)" first), Lv and XP spin boxes and a bar. XP's range follows the level; level 10 and trait level 5 lock their XP at full. A group is disabled until the previous one has a trait, and clearing a group clears the ones after it.
   - **Tendencies**: nine rows of `spin box | label A | slider | label B` (the spin box is for exact values; it and the slider always agree), the five whole-bout tendencies, then a spaced **First half** group and a **Second half** group (Counter/Aggressive, Cautious/Reckless), and a note saying what was loaded.
   - **Career statistics**: the eight numbers and a note.
-  Save writes a new record for every **green** section of both fighters in one transaction (amber writes nothing). Profile, Attributes and Skills are placeholders (section 12).
+  Save writes a new record for every **green** section of both fighters in one transaction (amber writes nothing). Profile and Attributes are placeholders (section 12).
 - **Rankings.** Choose a division (shown with its weight range and "(recorded)" when done), start from last month's list (retired or out-of-range fighters dropped and named), Move up/down/Remove, add from a searchable picker limited to eligible fighters, **Record rankings**. The right side browses history (filter by division, including deleted divisions) and can delete a snapshot to redo that month.
 - **P4P Rankings.** The same for the top 15 across all divisions, with a Division column that is saved with each entry.
 - **Settings.** In-game date via year/month/week/weekday pickers (only valid game dates) with a Confirm pop-up that warns about data gaps (and louder when going backwards). Weight classes: table of name, minimum, maximum; add/save/delete; deleting needs the class name typed and names the champion who will lose the belt.
@@ -171,7 +180,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 - **API:** exercised with throwaway databases in a sandbox: rule violations, atomicity (a failed call changes nothing), and migrations (every schema change was tested from the previous version and from version 1, comparing the new tables' SQL with a fresh database's).
 - **UI logic:** exercised by running the real tab code against `tests/fake_qt` (signals fire; labels, spin boxes, combos, tables and message boxes behave like Qt) with a real throwaway database. This found real bugs during development. **It cannot show what the windows look like.** Appearance and spacing have only ever been judged by the user running the real app; ask for screenshots or descriptions when layout matters.
 - `tests/test_arena_selector.py` was also validated by breaking the selector on purpose in four ways and confirming the tests failed.
-- The sandbox where the assistant works has no PySide6, no display and no network.
+- The assistant's sandbox has no display, but `pip install PySide6-Essentials` works there, and tabs can be rendered offscreen (`QT_QPA_PLATFORM=offscreen`, then `window.grab().save(...)`) to check layout in a screenshot. This was first done for the pre-fight Skills and Tendencies tabs. Screenshots use Qt's default Linux style and fonts, so the user's Windows look still needs the real app.
 
 ---
 
@@ -186,6 +195,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 - A contract is active while the in-game date is before its expiration; one contract at a time; gym names are unique ignoring case.
 - Career statistics: no back-fill for fighters signed earlier (no row = zeros). In the pre-fight tab, with no record in the last in-game year the form starts at 0 and turns **green once valid numbers are entered** (otherwise that fighter could never be saved); totals may not fall below the newest record of any age (except `total_fans`).
 - Tendencies: a record older than an in-game year is ignored (values start at 50, as with no record), but its date is shown. "Changed" compares values, so moving a slider away and back is not a change. With no recent record the indicator stays red until a value differs from 50 (a fighter whose true tendencies are all exactly 50 can't be saved; deemed unrealistic). The 50 default lives only in the form, not in the table.
+- Skills: XP may equal the bar's length (e.g. 400/400 at level 3) in case the game shows a full bar before levelling up. Trait names are in a database CHECK (like stances and styles), so if the game adds a trait the `skills` table needs a rebuild migration. A **debut fighter** really is level 0 / 0 XP / no traits, which is the unchanged default and therefore red: see open question 8.
 - The pre-fight navigator lists every bout that is on a card, whatever today's weekday (it only mentions Friday).
 - Weight class ids are never reused if they appear in ranking history; history tables copy names.
 - The bout status stays `evented` after a pre-fight save for now.
@@ -211,11 +221,12 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 3. Should division rankings also record each ranked fighter's home division (already done for P4P)?
 4. Does the game offer fixed contract lengths (e.g. 1-5 years)? If so, replace the expiry pickers with a length choice.
 5. Should deleting a weight class re-home its fighters into the class that now covers their weight, instead of being blocked?
-6. **What fields belong on the Profile, Attributes and Skills tabs of the pre-fight tab?** (This blocks the next step.) Tendencies is done.
+6. **What fields belong on the Profile and Attributes tabs of the pre-fight tab?** (This blocks the next step.) Tendencies and Skills are done.
 7. Confirm: with no record from the last in-game year, the career statistics indicator goes green once valid numbers are entered (the current behaviour).
+8. A debut fighter's real skills equal the defaults (level 0, 0 XP, no traits), so the Skills indicator stays red and the bout can't be saved. How should that fighter be confirmed (e.g. a "Values checked" tick box that turns an unchanged section green)? Should skills also have a floor (level, XP or traits can't go backwards from the newest record)?
 
 **Next steps, roughly in order:**
-1. Define and build the other three pre-fight sections (Profile, Attributes, Skills); as each gets real indicator logic the Save button becomes usable. Add each one's save to `save_prefight_data` so a pre-fight save stays one transaction. (Until then set `TREAT_UNBUILT_SECTIONS_AS_READY = True` at the top of `prefight_data_tab.py` to test saving career statistics and tendencies; it is `False` by default.) After a successful pre-fight save the bout should move `evented -> meta`.
+1. Define and build the other two pre-fight sections (Profile, Attributes); as each gets real indicator logic the Save button becomes usable. Add each one's save to `save_prefight_data` so a pre-fight save stays one transaction. (Until then set `TREAT_UNBUILT_SECTIONS_AS_READY = True` at the top of `prefight_data_tab.py` to test saving the built sections; it is `False` by default.) After a successful pre-fight save the bout should move `evented -> meta`.
 2. **Record results** (the `completed` stage): winner, method, rounds, whatever fight data the user wants; update records and career statistics; crown champions (`set_champion` exists but is unused); keep title lineage; handle belt changes.
 3. Belt event log (question 1), a retired-fighters view and a way to reinstate (`reinstate_fighter` exists, no UI).
 4. Analysis notebooks and the outcome-prediction model on the collected data.
@@ -247,5 +258,6 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 **Meta**: the stage after pre-fight data is collected.
 **P4P**: pound-for-pound. 
 **Snapshot**: a stored copy of how things stood at a moment (ranking, career statistics row, tendencies row).
+**Signature trait**: a special ability from one of four ordered groups, with its own level (1-5) and XP (0-10).
 **Tendency**: a 0-100 value between two fighting habits (0 = all A, 100 = all B).
 **Stored class**: the weight class saved on a fighter (not recomputed from weight).

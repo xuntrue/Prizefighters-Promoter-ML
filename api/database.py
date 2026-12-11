@@ -7,6 +7,10 @@ from typing import Iterator
 import sqlite3
 
 from .career_statistics import CAREER_STAT_FIELDS
+from .skills import (
+    MAX_LEVEL, MAX_TRAIT_LEVEL, MAX_TRAIT_XP, MIN_LEVEL, MIN_TRAIT_LEVEL, MIN_TRAIT_XP, MIN_XP,
+    SIGNATURE_TRAIT_GROUPS, SKILL_COLUMNS, XP_STEP, xp_bar_length,
+)
 from .tendencies import TENDENCY_FIELDS, TENDENCY_MAX, TENDENCY_MIN
 from .game_calendar import snap_forward
 
@@ -27,7 +31,8 @@ DB_FILENAME = "prizefighters.db"
 #  10: + cards, card_bouts
 #  11: + gyms, contracts
 #  12: + tendencies
-SCHEMA_VERSION = 12
+#  13: + skills
+SCHEMA_VERSION = 13
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -120,6 +125,46 @@ CREATE TABLE IF NOT EXISTS tendencies (
 _TENDENCIES_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_tendencies_fighter ON tendencies (fighter_id, tendency_id)"
 )
+
+# Append-only history of skills (pre-fight data): experience level and XP, and up to four signature
+# traits (one per group, no gaps) each with its own level and XP. NULL trait = none from that group.
+# The rules are generated from the constants in api/skills.py. The trait names are in a CHECK, like
+# stances and styles: if the game adds a trait, the table needs a rebuild migration (see version 6).
+def _skills_trait_sql(n: int, names: tuple[str, ...]) -> tuple[str, str]:
+    """(column definitions, table rules) for trait group n."""
+    t = f"trait_{n}"
+    quoted = ", ".join("'" + name.replace("'", "''") + "'" for name in names)
+    columns = (
+        f"    {t:<13} TEXT CHECK ({t} IN ({quoted})),\n"
+        f"    {t}_level INTEGER CHECK ({t}_level BETWEEN {MIN_TRAIT_LEVEL} AND {MAX_TRAIT_LEVEL}),\n"
+        f"    {t}_xp    INTEGER CHECK ({t}_xp BETWEEN {MIN_TRAIT_XP} AND {MAX_TRAIT_XP}),"
+    )
+    rules = [
+        f"    CHECK (({t} IS NULL) = ({t}_level IS NULL) AND ({t} IS NULL) = ({t}_xp IS NULL))",
+        f"    CHECK ({t}_level IS NULL OR {t}_level < {MAX_TRAIT_LEVEL} OR {t}_xp = {MAX_TRAIT_XP})",
+    ]
+    if n > 1:
+        rules.append(f"    CHECK ({t} IS NULL OR trait_{n - 1} IS NOT NULL)")
+    return columns, ",\n".join(rules)
+
+
+_SKILLS_TRAITS = [_skills_trait_sql(n, names) for n, names in enumerate(SIGNATURE_TRAIT_GROUPS.values(), start=1)]
+_SKILLS_TRAIT_COLUMNS = "\n".join(columns for columns, _ in _SKILLS_TRAITS)
+_SKILLS_TRAIT_RULES = ",\n".join(rules for _, rules in _SKILLS_TRAITS)
+_SKILLS_SQL = f"""
+CREATE TABLE IF NOT EXISTS skills (
+    skill_id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    fighter_id            INTEGER NOT NULL REFERENCES fighters (fighter_id) ON DELETE CASCADE,
+    level                 INTEGER NOT NULL CHECK (level BETWEEN {MIN_LEVEL} AND {MAX_LEVEL}),
+    xp                    INTEGER NOT NULL CHECK (xp >= {MIN_XP}),
+{_SKILLS_TRAIT_COLUMNS}
+    recorded_in_game_date TEXT NOT NULL,                 -- in-game date this snapshot was added
+    recorded_real_date    TEXT NOT NULL,                 -- real-life date this snapshot was added
+    CHECK ((level < {MAX_LEVEL} AND xp <= {XP_STEP} * (level + 1)) OR (level = {MAX_LEVEL} AND xp = {xp_bar_length(MAX_LEVEL)})),
+{_SKILLS_TRAIT_RULES}
+)
+"""
+_SKILLS_INDEX = "CREATE INDEX IF NOT EXISTS idx_skills_fighter ON skills (fighter_id, skill_id)"
 
 # Monthly top-10 snapshots. weight_class_id is deliberately NOT a foreign key (and the name is
 # copied): history must survive the division being deleted. add_weight_class never reuses an id
@@ -376,6 +421,10 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_TENDENCIES_INDEX};
 
+{_SKILLS_SQL};
+
+{_SKILLS_INDEX};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -486,12 +535,16 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         # No backfill: a fighter's first tendencies snapshot is entered on the pre-fight tab.
         conn.execute(_TENDENCIES_SQL)
         conn.execute(_TENDENCIES_INDEX)
+    if version < 13:
+        # No backfill: a fighter's first skills snapshot is entered on the pre-fight tab.
+        conn.execute(_SKILLS_SQL)
+        conn.execute(_SKILLS_INDEX)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 def _check_columns(conn: sqlite3.Connection) -> None:
-    """Fail loudly if CAREER_STAT_FIELDS or TENDENCY_FIELDS gained a field that its table does not have yet."""
-    for table, wanted in (("career_statistics", CAREER_STAT_FIELDS), ("tendencies", TENDENCY_FIELDS)):
+    """Fail loudly if CAREER_STAT_FIELDS, TENDENCY_FIELDS or SKILL_COLUMNS gained a field that its table does not have yet."""
+    for table, wanted in (("career_statistics", CAREER_STAT_FIELDS), ("tendencies", TENDENCY_FIELDS), ("skills", SKILL_COLUMNS)):
         existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
         missing = [name for name in wanted if name not in existing]
         if missing:
