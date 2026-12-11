@@ -254,6 +254,7 @@ def test_upgrade_from_version_15_back_fills_saved_pre_fight_data():
         w.api.set_in_game_date(date(2026, 12, 11))                 # later rows must NOT be picked
         w.api.add_skills(a, Skills(9, 5))
         with sqlite3.connect(w.api._db_path) as conn:
+            for _t in ("bout_aftermath", "bout_punch_stats", "bout_scorecards", "bout_results"): conn.execute(f"DROP TABLE IF EXISTS {_t}")  # (version 17)
             conn.execute("DROP TABLE bout_prefight")
             conn.execute("PRAGMA user_version = 15")
         _reopen_and_compare(w, "from v15")

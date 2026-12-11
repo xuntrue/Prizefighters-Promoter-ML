@@ -4,7 +4,7 @@ from pathlib import Path
 
 import logging
 
-from . import arenas, attributes, bout_prefight, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, profiles, rankings, records, skills, tendencies, weight_classes
+from . import arenas, attributes, bout_prefight, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, profiles, rankings, records, results, skills, tendencies, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -35,6 +35,28 @@ from .attributes import (
 )
 from .bout_prefight import PrefightSheet
 from .profiles import FighterProfile, ProfileBaseline, format_age
+from .results import (
+    AFTERMATH_TENDENCIES,
+    DECISIONS,
+    DRAW,
+    JUDGES,
+    MAX_PRIZE_MONEY,
+    PUNCH_FIELDS,
+    PUNCH_LABELS,
+    RECORDING_MODES,
+    ROUND_LENGTH_CS,
+    STOPPAGES,
+    TKO_REASONS,
+    WIN_METHODS,
+    Aftermath,
+    BoutResult,
+    PunchStats,
+    ScoreCard,
+    card_totals,
+    decision_from_cards,
+    format_stoppage_time,
+    parse_stoppage_time,
+)
 from .skills import (
     MAX_LEVEL,
     MAX_TRAIT_LEVEL,
@@ -92,6 +114,9 @@ __all__ = [
     "Attributes", "AttributesBaseline", "ATTRIBUTE_FIELDS", "PHYSICAL_ATTRIBUTE_FIELDS", "PUNCH_ATTRIBUTE_FIELDS",
     "MIN_ATTRIBUTE", "MAX_ATTRIBUTE", "ATTRIBUTE_STEP", "attribute_field",
     "FighterProfile", "ProfileBaseline", "format_age", "PrefightSheet",
+    "BoutResult", "ScoreCard", "PunchStats", "Aftermath", "RECORDING_MODES", "WIN_METHODS", "DRAW", "DECISIONS",
+    "STOPPAGES", "TKO_REASONS", "JUDGES", "PUNCH_FIELDS", "PUNCH_LABELS", "AFTERMATH_TENDENCIES", "MAX_PRIZE_MONEY",
+    "ROUND_LENGTH_CS", "card_totals", "decision_from_cards", "parse_stoppage_time", "format_stoppage_time",
 ]
 
 logger = logging.getLogger(__name__)
@@ -466,6 +491,41 @@ class PrizefighterAPI:
                 "attributes": attributes.save_prefight_updates(conn, attribute_updates or [], today),
                 "profiles": profiles.save_prefight_updates(conn, profile_updates or [], today),
             }
+
+    # --- results (the completed stage) ---------------------------------------
+    def get_result_cards(self) -> list[dict]:
+        """Every card, newest first, with `bout_count` and `open_count` (bouts still without a result)."""
+        with self._connect() as conn:
+            return results.result_cards(conn)
+
+    def get_results_status(self, card_date: date) -> tuple[bool, str]:
+        """`(open, message)`: results can only be recorded on the day of the event."""
+        with self._connect() as conn:
+            today = game_state.get_in_game_date(conn)
+        if card_date == today:
+            return True, f"Today is the event ({today.strftime('%A %d %B %Y')}): results can be recorded."
+        return False, (f"Results can only be recorded on the day of the event ({card_date.strftime('%A %d %B %Y')}). "
+                       f"The in-game date is {today.strftime('%A %d %B %Y')}.")
+
+    def validate_bout_result(self, bout_id: int, result: BoutResult) -> list[str]:
+        """Every problem with a result for this bout, without saving anything (empty = it can be saved;
+        whether today is the bout's day is checked only when saving)."""
+        with self._connect() as conn:
+            bout = results._bout(conn, bout_id)
+            if bout is None:
+                return [f"Bout #{bout_id} does not exist."]
+            return results.result_errors(bout, result)
+
+    def record_bout_result(self, bout_id: int, result: BoutResult) -> None:
+        """Save a bout's result (only on the day of the bout), update both fighters' records and mark the
+        bout `completed`, in one transaction. Raises ValueError listing every problem."""
+        with self._connect() as conn:
+            results.record_result(conn, bout_id, result, game_state.get_in_game_date(conn))
+
+    def get_bout_result(self, bout_id: int) -> dict | None:
+        """A recorded result with `scorecards`, `punches` and `aftermath` (lists of rows), or `None`."""
+        with self._connect() as conn:
+            return results.get_result(conn, bout_id)
 
     # --- rankings (monthly top-10 snapshots) -------------------------------
     def get_ranking_overview(self) -> dict:

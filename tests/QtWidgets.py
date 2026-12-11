@@ -156,6 +156,9 @@ class QTabWidget(_Permissive):
     def __init__(self, *a): super().__init__(); self._tabs = []
     def addTab(self, widget, name): self._tabs.append((name, widget))
     def widget(self, i): return self._tabs[i][1]
+class QScrollArea(_Permissive):
+    def setWidget(self, w): self._w = w
+    def widget(self): return self.__dict__.get("_w")
 class QMainWindow(_Permissive): pass
 class QGroupBox(_Permissive):
     def __init__(self, *a): super().__init__()

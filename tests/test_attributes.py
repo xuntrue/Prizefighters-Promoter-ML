@@ -179,6 +179,7 @@ def test_upgrade_from_version_13_keeps_data():
         w.api.add_skills(f, Skills(4, 120))
         with sqlite3.connect(w.api._db_path) as conn:
             conn.execute("DROP TABLE attributes")
+            for _t in ("bout_aftermath", "bout_punch_stats", "bout_scorecards", "bout_results"): conn.execute(f"DROP TABLE IF EXISTS {_t}")  # (version 17)
             conn.execute("DROP TABLE IF EXISTS bout_prefight")       # (version 16) did not exist then
             conn.execute("DROP TABLE IF EXISTS prefight_profiles")  # (version 15) did not exist then
             conn.execute("PRAGMA user_version = 13")

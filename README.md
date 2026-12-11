@@ -33,7 +33,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 
 ## 2. Current state
 
-**Working** (all in one tabbed window; tab order in the app): Add Fighters, Edit Fighters, Gyms, Schedule Bouts, Cards, Pre-fight Data, Rankings, P4P Rankings, Settings.
+**Working** (all in one tabbed window; tab order in the app): Add Fighters, Edit Fighters, Gyms, Schedule Bouts, Cards, Pre-fight Data, Results, Rankings, P4P Rankings, Settings.
 
 | Area | Status |
 |---|---|
@@ -51,7 +51,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 | Pre-fight data tab | Done: navigator, all five sections (Profile, Attributes, Skills, Tendencies, Career statistics) with indicators, Clear and Save (all sections of both fighters in one transaction). The bout does not yet move to `meta` after saving (section 12). |
 | Pre-fight profile (tale of the tape, per bout; append-only) | Done: read from the database and saved with the pre-fight data |
 | Bout -> pre-fight link (`bout_prefight`) | Done: every saved bout points at the exact rows it used per fighter (new or reused) |
-| Recording fight **results** (the `completed` stage) | **Not built** |
+| Recording fight **results** (the `completed` stage) | Done: SPECTATE / TOTAL / SIMULATED, scorecards, punch statistics, aftermath; records updated. **Belts are not changed by results yet** (section 12) |
 
 **The user's real database** has 104 fighters signed in earlier versions. Their career statistics were deliberately not back-filled, and some of their dates may not be valid game dates (the calendar rules came later). The code tolerates both.
 
@@ -71,6 +71,7 @@ python tests/test_skills.py                    # 10 skills cases: XP and trait r
 python tests/test_attributes.py                # 8 attributes cases: half steps, indicator, saving, DB check, upgrades
 python tests/test_profiles.py                  # 11 profile cases: what is read, latest ranking, saving per bout, upgrades
 python tests/test_bout_prefight.py             # 9 cases: linking a bout to the rows used, reuse, re-saving, back-fill
+python tests/test_results.py                   # 14 cases: card verdicts, the three modes, every rule, records, upgrades
 PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refreshes every tab with a fake Qt
 # Windows PowerShell:  $env:PYTHONPATH = "tests/fake_qt"; python tests/ui_smoke_test.py
 ```
@@ -87,11 +88,11 @@ Prizefighters-Promoter-ML/
 ├── api/                     everything except windows
 │   ├── documentation.md     API reference (read it before changing the API)
 │   ├── PrizeFighterAPI.py   THE FACADE: the only module the UI imports
-│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 16), seeds
+│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 17), seeds
 │   ├── game_calendar.py     pure calendar rules
 │   ├── game_state.py        the current in-game date
 │   ├── countries.py, arenas.py        CSV loading and syncing
-│   ├── weight_classes.py, fighters.py, records.py, career_statistics.py, tendencies.py, skills.py, attributes.py, profiles.py, bout_prefight.py
+│   ├── weight_classes.py, fighters.py, records.py, career_statistics.py, tendencies.py, skills.py, attributes.py, profiles.py, bout_prefight.py, results.py
 │   ├── champions.py, bouts.py, cards.py
 │   ├── rankings.py, p4p_rankings.py
 │   └── gyms.py, contracts.py
@@ -100,8 +101,8 @@ Prizefighters-Promoter-ML/
 │   ├── dialogs.py           TypeToConfirmDialog (type the name to confirm), confirm_warning (Confirm/Cancel)
 │   ├── widgets.py           make_table, record_text, GameDatePicker (year/month/week/day -> valid game date)
 │   └── tabs/                add_fighters_tab, edit_fighters_tab, gyms_tab, schedule_bouts_tab, cards_tab,
-│                            prefight_data_tab, rankings_tab, p4p_rankings_tab, settings_tab
-├── tests/                   helpers.py, test_arena_selector.py, test_tendencies.py, test_skills.py, test_attributes.py, test_profiles.py, test_bout_prefight.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
+│                            prefight_data_tab, results_tab, rankings_tab, p4p_rankings_tab, settings_tab
+├── tests/                   helpers.py, test_arena_selector.py, test_tendencies.py, test_skills.py, test_attributes.py, test_profiles.py, test_bout_prefight.py, test_results.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
 └── data/                    the user's files (not produced by the assistant)
 ```
 
@@ -126,7 +127,7 @@ Game months have exactly 4 weeks and only three days per week exist: **Monday, F
 
 ### Who does what, and when
 - **Bouts only happen on Saturdays.** Bout **scheduling requests can only be made on a Monday or Friday**. **Rankings** are recorded on a Monday or Friday, once per game month. **Pre-fight data** is collected on the **Friday before** the bout.
-- A bout moves through **four stages**: `scheduled` (two fighters matched) -> `evented` (placed on a card) -> `meta` (pre-fight data collected) -> `completed` (results recorded). Only the first two transitions are implemented.
+- A bout moves through **four stages**: `scheduled` (two fighters matched) -> `evented` (placed on a card) -> `meta` (pre-fight data collected) -> `completed` (results recorded). `scheduled -> evented` (card) and `evented -> completed` (result) are implemented; `meta` is not set yet.
 
 ### Fighters
 Signed with first/last name, optional nickname (placement Prefix/Middle/Suffix; shown in single quotes), hometown, country (A-2 code), birthdate, weight (100-400 lbs), reach (63-75 in), stance (Orthodox/Southpaw), style (In Fighter/Out Boxer/Brawler/Boxer Puncher) and a professional record (wins, KO wins, losses, draws; KO wins <= wins). Signing creates the record and an all-zero career statistics row. A fighter's weight class is derived from their weight at signing and kept; on edit it is re-derived only if the weight changes. Retiring (as of the in-game date) needs no pending bouts, vacates their belts and ends their gym contract; retired fighters stay in the database but are not offered anywhere and cannot be edited.
@@ -158,6 +159,15 @@ Nothing is typed: for each fighter of the bout the tracker reads the **record** 
 ### Which pre-fight data a bout used
 Career statistics, tendencies, skills and attributes belong to the **fighter** and are reused from bout to bout while recent: re-entering unchanged data for every fight would be tedious, so an unchanged (amber) section writes nothing. To still map every bout to exactly one set of pre-fight data, each save writes one **`bout_prefight`** row per bout and fighter pointing at the exact row of each section used, whether just written (green) or reused (amber), plus the bout's profile row. Saving the bout again updates that row; the rows it pointed at before stay as history. For analysis, join on `bout_id` (`get_bout_prefight`).
 
+### Results
+- Recorded **only on the day of the event** (in-game date = card date), for bouts on a card that have no result yet. One result per bout; it can't be changed or undone from the UI.
+- **Recording mode:** **SPECTATE** (watched: per-round scorecards and punch statistics + aftermath), **TOTAL** (watched: totals only + aftermath), **SIMULATED** (game simulation: result only).
+- **Result:** winner by **UD, SD, MD, KO, TKO**, or a **decision draw**. KO/TKO: the round it ended in and (not SIMULATED) the stoppage time `0'00"00` (minutes'seconds"hundredths, within a 3-minute round; stored in hundredths). TKO may give a reason: 3 knockdown rule, referee stoppage, doctor stoppage.
+- **Scorecards:** 3 judges, 10-point must (each round 0-10, one fighter scores 10). Only **completed** rounds: all for a decision, rounds 1..N-1 for a stoppage in round N (none for round 1). For decisions the cards must agree: UD 3-0, SD 2-1, MD 2-0 with one even; anything else is a draw. Stoppages don't need to agree.
+- **Punch statistics:** per fighter, every round reached (the stoppage round too): landed and thrown for jab, cross, lead hook, rear hook, lead uppercut, rear uppercut, head, body, counter (landed <= thrown, per round), and times **knocked down**. The 3 knockdown rule needs the loser down 3+ times in the final round.
+- **Aftermath:** per fighter: prize money 0-1000, fans and XP gained (>= 0), change of the five whole-bout tendencies (any whole number, default 0).
+- **Saving** updates both professional records (win + KO win for KO/TKO, loss, or a draw each) and completes the bout, in one transaction.
+
 ### Rankings
 Per division, once per game month: the top 10 fighters (best first), restricted to active fighters whose **current weight is within the division's limits**. A snapshot freezes each fighter's record, the belts they held (a lower-division champion can appear in a higher division and keep his belt) and the division's champion. History survives a division being deleted. The workflow is "copy last month's list, edit, record". The **P4P** ranking is the same idea for the whole promotion: top 15, any active fighter, and each entry stores the division the fighter was in at the time.
 
@@ -168,7 +178,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 
 ## 7. Data model at a glance
 
-24 tables: `game_state`, `countries`, `weight_classes`, `fighters`, `records`, `champion`, `bouts`, `career_statistics`, `rankings`, `ranking_entries`, `ranking_entry_belts`, `p4p_rankings`, `p4p_ranking_entries`, `p4p_entry_belts`, `arenas`, `cards`, `card_bouts`, `gyms`, `contracts`, `tendencies`, `skills`, `attributes`, `prefight_profiles`, `bout_prefight`. Columns, constraints, version history and the relationship diagram are in `api/documentation.md` section 7. Patterns: derived rather than stored (weight class minimum, contract status, "active"); snapshot tables copy names and numbers and have no foreign key to `weight_classes`; reference data from CSV files is upserted at startup and never deleted.
+28 tables: `game_state`, `countries`, `weight_classes`, `fighters`, `records`, `champion`, `bouts`, `career_statistics`, `rankings`, `ranking_entries`, `ranking_entry_belts`, `p4p_rankings`, `p4p_ranking_entries`, `p4p_entry_belts`, `arenas`, `cards`, `card_bouts`, `gyms`, `contracts`, `tendencies`, `skills`, `attributes`, `prefight_profiles`, `bout_prefight`, `bout_results`, `bout_scorecards`, `bout_punch_stats`, `bout_aftermath`. Columns, constraints, version history and the relationship diagram are in `api/documentation.md` section 7. Patterns: derived rather than stored (weight class minimum, contract status, "active"); snapshot tables copy names and numbers and have no foreign key to `weight_classes`; reference data from CSV files is upserted at startup and never deleted.
 
 ---
 
@@ -186,6 +196,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
   - **Tendencies**: nine rows of `spin box | label A | slider | label B` (the spin box is for exact values; it and the slider always agree), the five whole-bout tendencies, then a spaced **First half** group and a **Second half** group (Counter/Aggressive, Cautious/Reckless), and a note saying what was loaded.
   - **Career statistics**: the eight numbers and a note.
   Save (enabled when no indicator is red) sends everything on the form for both fighters to `save_bout_prefight`, which writes the **green** sections, reuses the **amber** ones (no new row) and links the bout to the exact rows used, all in one transaction. The status line says what was written for each fighter.
+- **Results.** Top: event picker (cards, newest first, "(today)" and how many bouts are left to record) and bout picker (running order, "[recorded]" once done) with Previous/Next; a banner says whether today is the event. Then three mode buttons, **SPECTATE / TOTAL / SIMULATED** (enabled only on the event day for a bout without a result; switching mode asks first). Pages: **Result** (result, method, round, stoppage time with an input mask, TKO reason, and a note on which rounds the grids cover), **Scorecards** (rounds across, judges down as `Judge n Red-last` / `Judge n Blue-last`, row totals, a live verdict that turns red when the cards don't match a decision), **Punch statistics** (a sub-tab per fighter, rounds across, `landed` then `thrown` rows per field, `Knocked down` last, row totals, a warning for landed > thrown), **Aftermath** (two columns). Grids are created row by row so TAB goes left to right, top to bottom, and are rebuilt when the rounds change, keeping typed numbers. TOTAL shows one column; SIMULATED disables the three detail pages. **Save result** validates everything (all problems in one pop-up), asks for confirmation, saves, then moves to the next bout to record. **Clear** asks first.
 - **Rankings.** Choose a division (shown with its weight range and "(recorded)" when done), start from last month's list (retired or out-of-range fighters dropped and named), Move up/down/Remove, add from a searchable picker limited to eligible fighters, **Record rankings**. The right side browses history (filter by division, including deleted divisions) and can delete a snapshot to redo that month.
 - **P4P Rankings.** The same for the top 15 across all divisions, with a Division column that is saved with each entry.
 - **Settings.** In-game date via year/month/week/weekday pickers (only valid game dates) with a Confirm pop-up that warns about data gaps (and louder when going backwards). Weight classes: table of name, minimum, maximum; add/save/delete; deleting needs the class name typed and names the champion who will lose the belt.
@@ -216,6 +227,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 - The pre-fight navigator lists every bout that is on a card, whatever today's weekday (it only mentions Friday).
 - Weight class ids are never reused if they appear in ranking history; history tables copy names.
 - The bout status stays `evented` after a pre-fight save for now.
+- Results: the decision rules for the cards, the 10-point must check, a 3-minute round, and the 3 knockdown rule meaning 3 knockdowns in the final round are the tracker's assumptions about the game. Draws are only decision draws. Rounds reached is stored for every result (the scheduled rounds for a decision).
 - `bout_prefight` has one row per (bout, fighter), updated on a re-save, so a bout always maps to its latest pre-fight save. Pre-fight data saved with version 15 was linked by the upgrade to the newest row of each section recorded on or before its profile's in-game date (bouts missing a section were left unlinked).
 - **Debut fighters** (record 0-0-0): their real skills are level 0, 0 XP, no traits, and their career statistics are all 0, so for them the unchanged Skills and Career statistics forms are **green** (and can be saved). Any win, loss or draw ends the exception.
 - Profile: age is stored in completed **months** (`age_months`) at the in-game date of the save; the rank and champion come from the latest ranking snapshot of the **bout's** division (the snapshot's id is stored too), not from the live `champion` table. Saving again for the same bout adds a row only if something changed (e.g. the fighter got a month older); cancelling a bout deletes its profiles.
@@ -245,10 +257,11 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 7. Confirm: with no record from the last in-game year, the career statistics indicator goes green once valid numbers are entered (the current behaviour).
 8. Should skills have a floor (level, XP or traits can't go backwards from the newest record)? (The debut-fighter part of this question is settled: see section 10.)
 9. Should a successful pre-fight save move the bout `evented -> meta`? It would drop the bout from the pre-fight navigator and lock its card.
+10. What should a title bout's result do to the belt (winner crowned; a draw keeps the champion; a vacant belt stays vacant after a draw)?
 
 **Next steps, roughly in order:**
 1. Move the bout `evented -> meta` after a pre-fight save (question 9). New pre-fight sections, if any, go into `save_prefight_data` so a save stays one transaction.
-2. **Record results** (the `completed` stage): winner, method, rounds, whatever fight data the user wants; update records and career statistics; crown champions (`set_champion` exists but is unused); keep title lineage; handle belt changes.
+2. **Title bouts and belts** (question 10): crown champions from title-bout results (`set_champion` exists but is unused), keep title lineage. Then: load career statistics on the pre-fight tab from recorded punch statistics (the user's plan), a way to correct or undo a result, and a view of recorded results.
 3. Belt event log (question 1), a retired-fighters view and a way to reinstate (`reinstate_fighter` exists, no UI).
 4. Analysis notebooks and the outcome-prediction model on the collected data.
 

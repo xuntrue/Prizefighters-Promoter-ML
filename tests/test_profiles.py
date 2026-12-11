@@ -246,6 +246,7 @@ def test_upgrade_from_version_14_keeps_data():
         a, b_ = sign(w, "A", date(1995, 1, 1)), sign(w, "B", date(1996, 6, 15))
         bt = bout(w, a, b_)
         with sqlite3.connect(w.api._db_path) as conn:
+            for _t in ("bout_aftermath", "bout_punch_stats", "bout_scorecards", "bout_results"): conn.execute(f"DROP TABLE IF EXISTS {_t}")  # (version 17)
             conn.execute("DROP TABLE IF EXISTS bout_prefight")       # (version 16) did not exist at 14
             conn.execute("DROP TABLE prefight_profiles")
             conn.execute("PRAGMA user_version = 14")

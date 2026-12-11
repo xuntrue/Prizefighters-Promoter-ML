@@ -60,6 +60,7 @@ def main() -> int:
         check_prefight_profile(dict(window.tabs._tabs)["Pre-fight Data"], api, main_bout)
         check_prefight_skills(dict(window.tabs._tabs)["Pre-fight Data"], api, under)   # fighters with nothing saved yet
         check_prefight_attributes(dict(window.tabs._tabs)["Pre-fight Data"], api, prelim)
+        check_results(dict(window.tabs._tabs)["Results"], api, saturday, (main_bout, under, prelim))
         return 0
     finally:
         world.close()
@@ -96,6 +97,76 @@ def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     tab.clear_button.click()                                       # Clear puts the loaded record back
     assert red["speed_power"].value() == 50 and tab.red_indicators["Tendencies"].state == "amber"
     print("OK: pre-fight Tendencies: Clear goes back to the loaded record (amber).")
+
+
+def check_results(tab, api, saturday, bouts) -> None:
+    """The Results tab: closed before fight night; SPECTATE grids follow the result; TOTAL refuses cards that
+    disagree; SIMULATED records only the result; records are updated; Clear asks first."""
+    from PySide6.QtWidgets import QMessageBox
+    main_bout, under, prelim = bouts
+    tab.refresh()
+    assert not tab.event_open and not tab.mode_buttons["SPECTATE"].isEnabled()      # Monday: not fight night
+    api.set_in_game_date(saturday)
+    tab.refresh()
+    assert tab.event_open and tab.current_bout()["bout_id"] == main_bout
+    assert tab.mode_buttons["SPECTATE"].isEnabled() and not tab.pages.isEnabled()    # no mode chosen yet
+
+    # SPECTATE, 12-round title bout: a KO in round 3
+    tab.choose_mode("SPECTATE")
+    tab.winner_combo.setCurrentIndex(tab.winner_combo.findData("red"))
+    assert len(tab.score_spins) == 3 * 2 * 12 and len(tab.punch_spins) == 2 * 19 * 12     # a decision: all 12 rounds
+    tab.score_spins[(1, 1, "blue")].setValue(8)
+    tab.method_combo.setCurrentIndex(tab.method_combo.findText("KO"))
+    tab.end_round_spin.setValue(3)
+    assert sorted({k[1] for k in tab.score_spins}) == [1, 2] and sorted({k[1] for k in tab.punch_spins}) == [1, 2, 3]
+    assert tab.score_spins[(1, 1, "blue")].value() == 8                                  # kept through the rebuild
+    tab.time_edit.setText("1'05\"00")
+    red_id = tab.current_bout()["red_fighter_id"]
+    before = api.get_record_for_fighter(red_id)
+    tab.punch_spins[(red_id, 2, "jab", "landed")].setValue(30)                          # more than thrown (0)
+    calls = len(QMessageBox.calls)
+    tab.save_button.click()
+    assert len(QMessageBox.calls) == calls + 1 and "landed (30) is more than thrown" in QMessageBox.calls[-1][2]
+    tab.punch_spins[(red_id, 2, "jab", "thrown")].setValue(45)
+    tab.save_button.click()
+    after = api.get_record_for_fighter(red_id)
+    assert (after["wins"], after["ko_wins"]) == (before["wins"] + 1, before["ko_wins"] + 1)
+    saved = api.get_bout_result(main_bout)
+    assert (saved["method"], saved["end_round"], saved["stoppage_time_cs"], len(saved["scorecards"])) == ("KO", 3, 6500, 6)
+    print(f"OK: Results SPECTATE: grids follow the result (kept values), landed > thrown refused, saved. "
+          f"Status: {tab.status_label.text()}")
+
+    # TOTAL, the undercard: a draw whose cards don't agree is refused, then fixed
+    assert tab.current_bout()["bout_id"] == under and tab.mode is None                   # moved on by itself
+    tab.choose_mode("TOTAL")
+    tab.winner_combo.setCurrentIndex(tab.winner_combo.findData("DRAW"))
+    assert len(tab.score_spins) == 6 and tab.score_spins[(1, None, "red")].value() == 60   # totals start at 10 x rounds
+    tab.score_spins[(1, None, "blue")].setValue(57)                                       # judge 1 has red ahead: 1-0-2 is still a draw
+    tab.score_spins[(2, None, "red")].setValue(56)                                        # judge 2 blue: 1-1-1, a draw
+    tab.score_spins[(3, None, "blue")].setValue(58)                                       # judge 3 red: 2-1, a split decision
+    tab.save_button.click()
+    assert "say SD" in QMessageBox.calls[-1][2]
+    tab.score_spins[(3, None, "blue")].setValue(60)
+    tab.save_button.click()
+    assert api.get_bout_result(under)["method"] == "DRAW"
+    print("OK: Results TOTAL: cards that disagree with a draw refused, then saved.")
+
+    # SIMULATED, the prelim: only the result; the detail pages stay off
+    tab.choose_mode("SIMULATED")
+    assert len(tab.score_spins) == len(tab.punch_spins) == 0
+    tab.winner_combo.setCurrentIndex(tab.winner_combo.findData("blue"))
+    tab.method_combo.setCurrentIndex(tab.method_combo.findText("TKO"))
+    tab.end_round_spin.setValue(2)
+    assert not tab.time_edit.isEnabled()
+    QMessageBox.auto_confirm = False
+    tab.clear_button.click()                                                               # declined: nothing cleared
+    assert tab.end_round_spin.value() == 2
+    QMessageBox.auto_confirm = True
+    tab.save_button.click()
+    saved = api.get_bout_result(prelim)
+    assert (saved["recording_mode"], saved["method"], saved["end_round"], saved["stoppage_time_cs"]) == ("SIMULATED", "TKO", 2, None)
+    assert "all recorded" in tab.card_combo.itemText(tab.card_combo.currentIndex()) and not tab.save_button.isEnabled()
+    print("OK: Results SIMULATED: result only, Clear asks first; the event shows 'all recorded'.")
 
 
 def check_prefight_profile(tab, api, bout_id: int) -> None:

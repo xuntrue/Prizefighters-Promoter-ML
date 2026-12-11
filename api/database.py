@@ -7,6 +7,7 @@ from typing import Iterator
 import sqlite3
 
 from .attributes import ATTRIBUTE_FIELDS, ATTRIBUTE_STEP, MAX_ATTRIBUTE, MIN_ATTRIBUTE
+from .results import AFTERMATH_TENDENCIES, MAX_PRIZE_MONEY, PUNCH_FIELDS, ROUND_LENGTH_CS
 from .career_statistics import CAREER_STAT_FIELDS
 from .skills import (
     MAX_LEVEL, MAX_TRAIT_LEVEL, MAX_TRAIT_XP, MIN_LEVEL, MIN_TRAIT_LEVEL, MIN_TRAIT_XP, MIN_XP,
@@ -36,7 +37,8 @@ DB_FILENAME = "prizefighters.db"
 #  14: + attributes
 #  15: + prefight_profiles
 #  16: + bout_prefight (which pre-fight rows each bout used; back-filled from saved profiles)
-SCHEMA_VERSION = 16
+#  17: + bout_results, bout_scorecards, bout_punch_stats, bout_aftermath
+SCHEMA_VERSION = 17
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -254,6 +256,76 @@ SELECT * FROM (
 )
 WHERE a IS NOT NULL AND s IS NOT NULL AND t IS NOT NULL AND c IS NOT NULL
 """
+
+# Bout results (the `completed` stage). One result per bout; the other three tables hold whatever the
+# recording mode captured: SPECTATE = per round, TOTAL = round NULL (totals), SIMULATED = nothing.
+# All cascade with the bout. The rules are in api/results.py; the CHECKs repeat the simple ones.
+_BOUT_RESULTS_SQL = f"""
+CREATE TABLE IF NOT EXISTS bout_results (
+    bout_id               INTEGER PRIMARY KEY REFERENCES bouts (bout_id) ON DELETE CASCADE,
+    recording_mode        TEXT NOT NULL CHECK (recording_mode IN ('SPECTATE', 'TOTAL', 'SIMULATED')),
+    winner_fighter_id     INTEGER REFERENCES fighters (fighter_id),          -- NULL = draw
+    method                TEXT NOT NULL CHECK (method IN ('UD', 'SD', 'MD', 'KO', 'TKO', 'DRAW')),
+    end_round             INTEGER NOT NULL CHECK (end_round >= 1),           -- last round fought
+    stoppage_time_cs      INTEGER CHECK (stoppage_time_cs BETWEEN 0 AND {ROUND_LENGTH_CS}),  -- hundredths
+    tko_reason            TEXT CHECK (tko_reason IN ('3 knockdown rule', 'referee stoppage', 'doctor stoppage')),
+    recorded_in_game_date TEXT NOT NULL,
+    recorded_real_date    TEXT NOT NULL,
+    CHECK ((method = 'DRAW') = (winner_fighter_id IS NULL)),
+    CHECK (stoppage_time_cs IS NULL OR method IN ('KO', 'TKO')),
+    CHECK (tko_reason IS NULL OR method = 'TKO')
+)
+"""
+_BOUT_SCORECARDS_SQL = """
+CREATE TABLE IF NOT EXISTS bout_scorecards (
+    scorecard_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    bout_id               INTEGER NOT NULL REFERENCES bout_results (bout_id) ON DELETE CASCADE,
+    judge                 INTEGER NOT NULL CHECK (judge IN (1, 2, 3)),
+    round                 INTEGER CHECK (round >= 1),                         -- NULL = the judge's totals
+    red_score             INTEGER NOT NULL CHECK (red_score >= 0),
+    blue_score            INTEGER NOT NULL CHECK (blue_score >= 0),
+    CHECK (round IS NULL OR (red_score <= 10 AND blue_score <= 10))
+)
+"""
+_PUNCH_COLUMNS = ",\n".join(
+    f"    {name}_{kind:<6} INTEGER NOT NULL CHECK ({name}_{kind} >= 0)"
+    for name in PUNCH_FIELDS for kind in ("landed", "thrown")
+)
+_PUNCH_RULES = ",\n".join(f"    CHECK ({name}_landed <= {name}_thrown)" for name in PUNCH_FIELDS)
+_BOUT_PUNCH_STATS_SQL = f"""
+CREATE TABLE IF NOT EXISTS bout_punch_stats (
+    punch_stat_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    bout_id               INTEGER NOT NULL REFERENCES bout_results (bout_id) ON DELETE CASCADE,
+    fighter_id            INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    round                 INTEGER CHECK (round >= 1),                         -- NULL = totals
+{_PUNCH_COLUMNS},
+    knockdowns            INTEGER NOT NULL CHECK (knockdowns >= 0),           -- times THIS fighter went down
+{_PUNCH_RULES}
+)
+"""
+_AFTERMATH_COLUMNS = ",\n".join(f"    {name}_change INTEGER NOT NULL" for name in AFTERMATH_TENDENCIES)
+_BOUT_AFTERMATH_SQL = f"""
+CREATE TABLE IF NOT EXISTS bout_aftermath (
+    aftermath_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    bout_id               INTEGER NOT NULL REFERENCES bout_results (bout_id) ON DELETE CASCADE,
+    fighter_id            INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    prize_money           INTEGER NOT NULL CHECK (prize_money BETWEEN 0 AND {MAX_PRIZE_MONEY}),
+    fans                  INTEGER NOT NULL CHECK (fans >= 0),
+    xp                    INTEGER NOT NULL CHECK (xp >= 0),
+{_AFTERMATH_COLUMNS},
+    UNIQUE (bout_id, fighter_id)
+)
+"""
+_RESULT_INDEXES = (
+    # one row per judge and round, and one totals row per judge (a NULL round escapes a plain UNIQUE)
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_scorecards_round ON bout_scorecards (bout_id, judge, round) WHERE round IS NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_scorecards_total ON bout_scorecards (bout_id, judge) WHERE round IS NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_punch_stats_round ON bout_punch_stats (bout_id, fighter_id, round) WHERE round IS NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_punch_stats_total ON bout_punch_stats (bout_id, fighter_id) WHERE round IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_bout_results_winner ON bout_results (winner_fighter_id)",
+)
+_RESULT_TABLES = (_BOUT_RESULTS_SQL, _BOUT_SCORECARDS_SQL, _BOUT_PUNCH_STATS_SQL, _BOUT_AFTERMATH_SQL)
+_RESULTS_SQL = ";\n".join((*_RESULT_TABLES, *_RESULT_INDEXES))
 
 # Monthly top-10 snapshots. weight_class_id is deliberately NOT a foreign key (and the name is
 # copied): history must survive the division being deleted. add_weight_class never reuses an id
@@ -524,6 +596,8 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_BOUT_PREFIGHT_SQL};
 
+{_RESULTS_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -650,6 +724,10 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
     if version < 16:
         conn.execute(_BOUT_PREFIGHT_SQL)
         conn.execute(_BOUT_PREFIGHT_BACKFILL_SQL)   # pre-fight data saved with version 15, if any
+    if version < 17:
+        # No backfill: results start with this version (no bout has been completed before).
+        for statement in (*_RESULT_TABLES, *_RESULT_INDEXES):
+            conn.execute(statement)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
