@@ -61,6 +61,9 @@ class QSpinBox(_Permissive):
     def setMinimum(self, lo): self._lo = lo; self._set(self._v)
     def setValue(self, v): self._set(v)
     def value(self): return self._v
+class QSlider(QSpinBox):            # same value/range/valueChanged behaviour as a spin box
+    TickPosition = MagicMock()
+    def __init__(self, *a): super().__init__()
 class QCheckBox(_Permissive):
     def __init__(self, *a): super().__init__(); self._c = False; self.toggled = _Signal(self)
     def setChecked(self, c):

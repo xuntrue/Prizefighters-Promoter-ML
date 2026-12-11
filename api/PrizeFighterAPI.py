@@ -4,7 +4,7 @@ from pathlib import Path
 
 import logging
 
-from . import arenas, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, rankings, records, weight_classes
+from . import arenas, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, rankings, records, tendencies, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -22,6 +22,15 @@ from .cards import CARD_CATEGORIES, MAX_VENUES
 from .gyms import GYM_STRENGTHS, NewGym
 from .career_statistics import CAREER_STAT_FIELDS, CareerStatistics, PrefightBaseline, evaluate_update
 from .p4p_rankings import MAX_P4P
+from .tendencies import (
+    TENDENCY_DEFAULT,
+    TENDENCY_FIELDS,
+    TENDENCY_MAX,
+    TENDENCY_MIN,
+    TENDENCY_PAIRS,
+    TendencyBaseline,
+    Tendencies,
+)
 from .rankings import MAX_RANKED
 from .game_calendar import (
     GAME_WEEKDAYS,
@@ -49,6 +58,7 @@ __all__ = [
     "snap_forward", "NewBout", "ROUND_OPTIONS", "CHAMPIONSHIP_ROUNDS",
     "CareerStatistics", "CAREER_STAT_FIELDS", "MAX_RANKED", "MAX_P4P", "comparison_stats", "CARD_CATEGORIES", "MAX_VENUES", "GYM_STRENGTHS", "NewGym",
     "PrefightBaseline",
+    "Tendencies", "TendencyBaseline", "TENDENCY_FIELDS", "TENDENCY_PAIRS", "TENDENCY_MIN", "TENDENCY_MAX", "TENDENCY_DEFAULT",
 ]
 
 logger = logging.getLogger(__name__)
@@ -280,6 +290,47 @@ class PrizefighterAPI:
         """Every snapshot of one fighter, oldest first."""
         with self._connect() as conn:
             return career_statistics.get_history(conn, fighter_id)
+
+    # --- tendencies (append-only history) ----------------------------------
+    def add_tendencies(self, fighter_id: int, values: Tendencies) -> int:
+        """Append a tendencies snapshot stamped with the current in-game date; returns its tendency_id."""
+        with self._connect() as conn:
+            return tendencies.add_tendencies(conn, fighter_id, values, game_state.get_in_game_date(conn))
+
+    def get_tendencies(self, fighter_id: int) -> Tendencies | None:
+        """The fighter's newest tendencies snapshot, or `None` if none was ever recorded."""
+        with self._connect() as conn:
+            return tendencies.get_latest(conn, fighter_id)
+
+    def get_prefight_tendency_baseline(self, fighter_id: int) -> TendencyBaseline:
+        """What the pre-fight Tendencies form starts from: the snapshot from the last in-game year, else all 50."""
+        with self._connect() as conn:
+            return tendencies.prefight_baseline(conn, fighter_id, game_state.get_in_game_date(conn))
+
+    @staticmethod
+    def evaluate_tendency_update(baseline: TendencyBaseline, current: Tendencies) -> dict:
+        """The red/amber/green verdict for the Tendencies form: `{state, reason}`. Pure; touches no database."""
+        return tendencies.evaluate_update(baseline, current)
+
+    def get_tendency_history(self, fighter_id: int) -> list[dict]:
+        """Every tendencies snapshot of one fighter, oldest first."""
+        with self._connect() as conn:
+            return tendencies.get_history(conn, fighter_id)
+
+    # --- pre-fight data (saving several sections at once) -------------------
+    def save_prefight_data(
+        self,
+        career_updates: list[tuple[int, CareerStatistics]] | None = None,
+        tendency_updates: list[tuple[int, Tendencies]] | None = None,
+    ) -> dict:
+        """Save every changed pre-fight section in ONE transaction: all of it or none. Each pair must be green.
+        Returns `{career_statistics: [ids], tendencies: [ids]}`."""
+        with self._connect() as conn:
+            today = game_state.get_in_game_date(conn)
+            return {
+                "career_statistics": career_statistics.save_prefight_updates(conn, career_updates or [], today),
+                "tendencies": tendencies.save_prefight_updates(conn, tendency_updates or [], today),
+            }
 
     # --- rankings (monthly top-10 snapshots) -------------------------------
     def get_ranking_overview(self) -> dict:

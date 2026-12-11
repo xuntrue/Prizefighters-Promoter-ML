@@ -7,6 +7,7 @@ from typing import Iterator
 import sqlite3
 
 from .career_statistics import CAREER_STAT_FIELDS
+from .tendencies import TENDENCY_FIELDS, TENDENCY_MAX, TENDENCY_MIN
 from .game_calendar import snap_forward
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -25,7 +26,8 @@ DB_FILENAME = "prizefighters.db"
 #   9: + arenas
 #  10: + cards, card_bouts
 #  11: + gyms, contracts
-SCHEMA_VERSION = 11
+#  12: + tendencies
+SCHEMA_VERSION = 12
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -97,6 +99,26 @@ CREATE TABLE IF NOT EXISTS career_statistics (
 _CAREER_STATS_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_career_statistics_fighter "
     "ON career_statistics (fighter_id, career_stat_id)"
+)
+
+# Append-only history of fighting tendencies (pre-fight data): one full snapshot per save.
+# Each value is 0-100 between two labels (0 = all A, 100 = all B); the columns come from
+# TENDENCY_FIELDS. No DEFAULT on purpose: 50 is "unknown", so every value must be given.
+_TENDENCY_COLUMNS = ",\n".join(
+    f"    {name} INTEGER NOT NULL CHECK ({name} BETWEEN {TENDENCY_MIN} AND {TENDENCY_MAX})"
+    for name in TENDENCY_FIELDS
+)
+_TENDENCIES_SQL = f"""
+CREATE TABLE IF NOT EXISTS tendencies (
+    tendency_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    fighter_id            INTEGER NOT NULL REFERENCES fighters (fighter_id) ON DELETE CASCADE,
+{_TENDENCY_COLUMNS},
+    recorded_in_game_date TEXT NOT NULL,                 -- in-game date this snapshot was added
+    recorded_real_date    TEXT NOT NULL                  -- real-life date this snapshot was added
+)
+"""
+_TENDENCIES_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_tendencies_fighter ON tendencies (fighter_id, tendency_id)"
 )
 
 # Monthly top-10 snapshots. weight_class_id is deliberately NOT a foreign key (and the name is
@@ -350,6 +372,10 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_CONTRACT_INDEXES_SQL};
 
+{_TENDENCIES_SQL};
+
+{_TENDENCIES_INDEX};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -456,18 +482,23 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         conn.execute(_CONTRACTS_SQL)
         for statement in _CONTRACT_INDEXES:
             conn.execute(statement)
+    if version < 12:
+        # No backfill: a fighter's first tendencies snapshot is entered on the pre-fight tab.
+        conn.execute(_TENDENCIES_SQL)
+        conn.execute(_TENDENCIES_INDEX)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
-def _check_career_columns(conn: sqlite3.Connection) -> None:
-    """Fail loudly if CAREER_STAT_FIELDS gained a field that the table does not have yet."""
-    existing = {row["name"] for row in conn.execute("PRAGMA table_info(career_statistics)")}
-    missing = [name for name in CAREER_STAT_FIELDS if name not in existing]
-    if missing:
-        raise RuntimeError(
-            f"career_statistics is missing column(s) {', '.join(missing)}. "
-            "A new statistic needs a migration step in api/database.py."
-        )
+def _check_columns(conn: sqlite3.Connection) -> None:
+    """Fail loudly if CAREER_STAT_FIELDS or TENDENCY_FIELDS gained a field that its table does not have yet."""
+    for table, wanted in (("career_statistics", CAREER_STAT_FIELDS), ("tendencies", TENDENCY_FIELDS)):
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        missing = [name for name in wanted if name not in existing]
+        if missing:
+            raise RuntimeError(
+                f"{table} is missing column(s) {', '.join(missing)}. "
+                "A new field needs a migration step in api/database.py."
+            )
 
 
 def initialize(db_path: Path) -> None:
@@ -485,7 +516,7 @@ def initialize(db_path: Path) -> None:
         elif version < SCHEMA_VERSION:
             _migrate(conn, version)
 
-        _check_career_columns(conn)
+        _check_columns(conn)
 
         if conn.execute("SELECT COUNT(*) FROM weight_classes").fetchone()[0] == 0:
             conn.executemany(
