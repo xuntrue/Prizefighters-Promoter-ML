@@ -112,7 +112,7 @@ Reading something that does not exist returns `None` (single items) or `[]` (lis
 
 ### What the UI may import
 
-Only `api.PrizeFighterAPI` (module name with a capital F; the class inside it is `PrizefighterAPI` with a lower-case f, and case matters outside Windows). Besides the class it re-exports: the input dataclasses, `PrefightBaseline`, `TendencyBaseline`, `SkillsBaseline`, `AttributesBaseline`, `FighterProfile`, `ProfileBaseline`, the constants (`STANCES`, `STYLES`, `NICKNAME_PLACEMENTS`, `MIN_WEIGHT_LBS`, `MAX_WEIGHT_LBS`, `MIN_REACH_IN`, `MAX_REACH_IN`, `WEIGHT_FLOOR_LBS`, `MAX_CLASS_LIMIT_LBS`, `ROUND_OPTIONS`, `CHAMPIONSHIP_ROUNDS`, `CARD_CATEGORIES`, `MAX_VENUES`, `MAX_RANKED`, `MAX_P4P`, `GYM_STRENGTHS`, `CAREER_STAT_FIELDS`, `TENDENCY_FIELDS`, `TENDENCY_PAIRS`, `TENDENCY_MIN`, `TENDENCY_MAX`, `TENDENCY_DEFAULT`, `SIGNATURE_TRAIT_GROUPS`, `MIN_LEVEL`, `MAX_LEVEL`, `MIN_XP`, `MIN_TRAIT_LEVEL`, `MAX_TRAIT_LEVEL`, `MIN_TRAIT_XP`, `MAX_TRAIT_XP`, `ATTRIBUTE_FIELDS`, `PHYSICAL_ATTRIBUTE_FIELDS`, `PUNCH_ATTRIBUTE_FIELDS`, `MIN_ATTRIBUTE`, `MAX_ATTRIBUTE`, `ATTRIBUTE_STEP`) and a few pure helpers (`format_age`, `attribute_field`, `max_xp_for_level`, `xp_bar_length`, `format_fighter_name`, `age_years_months`, `comparison_stats`, and the calendar helpers below). The exact list is `api.PrizeFighterAPI.__all__`.
+Only `api.PrizeFighterAPI` (module name with a capital F; the class inside it is `PrizefighterAPI` with a lower-case f, and case matters outside Windows). Besides the class it re-exports: the input dataclasses, `PrefightBaseline`, `TendencyBaseline`, `SkillsBaseline`, `AttributesBaseline`, `FighterProfile`, `ProfileBaseline`, `PrefightSheet`, the constants (`STANCES`, `STYLES`, `NICKNAME_PLACEMENTS`, `MIN_WEIGHT_LBS`, `MAX_WEIGHT_LBS`, `MIN_REACH_IN`, `MAX_REACH_IN`, `WEIGHT_FLOOR_LBS`, `MAX_CLASS_LIMIT_LBS`, `ROUND_OPTIONS`, `CHAMPIONSHIP_ROUNDS`, `CARD_CATEGORIES`, `MAX_VENUES`, `MAX_RANKED`, `MAX_P4P`, `GYM_STRENGTHS`, `CAREER_STAT_FIELDS`, `TENDENCY_FIELDS`, `TENDENCY_PAIRS`, `TENDENCY_MIN`, `TENDENCY_MAX`, `TENDENCY_DEFAULT`, `SIGNATURE_TRAIT_GROUPS`, `MIN_LEVEL`, `MAX_LEVEL`, `MIN_XP`, `MIN_TRAIT_LEVEL`, `MAX_TRAIT_LEVEL`, `MIN_TRAIT_XP`, `MAX_TRAIT_XP`, `ATTRIBUTE_FIELDS`, `PHYSICAL_ATTRIBUTE_FIELDS`, `PUNCH_ATTRIBUTE_FIELDS`, `MIN_ATTRIBUTE`, `MAX_ATTRIBUTE`, `ATTRIBUTE_STEP`) and a few pure helpers (`format_age`, `attribute_field`, `max_xp_for_level`, `xp_bar_length`, `format_fighter_name`, `age_years_months`, `comparison_stats`, and the calendar helpers below). The exact list is `api.PrizeFighterAPI.__all__`.
 
 ---
 
@@ -320,7 +320,7 @@ A card is one Saturday's event: one headline, an optional slogan, one venue, and
 
 - `get_prefight_career_baseline(fighter_id)` returns a `PrefightBaseline(loaded, latest, has_recent_record, latest_recorded_on)`: `loaded` is what the form starts with (the newest record if it is from within the last in-game year, otherwise zeros); `latest` is the newest record of any age (a floor: totals may not fall below it); `has_recent_record` says whether the loaded values came from a record.
 - `evaluate_career_update(baseline, current)` returns `{state, reason}`:
-  - **red**: some number other than `total_fans` is below `latest`; or a number is invalid (negative, landed above thrown); or there is no recent record and nothing was changed;
+  - **red**: some number other than `total_fans` is below `latest`; or a number is invalid (negative, landed above thrown); or there is no recent record and nothing was changed, unless the fighter is a **debut** (record 0-0-0, `PrefightBaseline.is_debut`): then all zeros is green;
   - **amber**: a recent record is loaded and unchanged (nothing to save);
   - **green**: the numbers were changed and are allowed (a new record will be saved). `total_fans` may go up, down or stay.
 - `save_prefight_career_statistics([(fighter_id, numbers), ...])` re-evaluates each pair, requires **green** for all of them, then inserts one new row per pair stamped with the current in-game date and today's real date, atomically.
@@ -410,7 +410,7 @@ A **contract** links a fighter to a gym, separately from signing with the promot
   - **green**: the values differ from `loaded` and are valid. "Changed" compares values: moving a slider away and back is not a change.
 - There is no "floor" (unlike career totals, tendencies may move either way).
 
-**Saving the pre-fight form:** `save_prefight_data(career_updates, tendency_updates, skill_updates, attribute_updates, profile_updates)` saves every changed section of both fighters in **one transaction**: each pair is re-evaluated and must be green, otherwise nothing at all is saved. `save_prefight_career_statistics` still exists for career statistics alone. New pre-fight sections should be added to `save_prefight_data`.
+**Saving the pre-fight form:** the tab uses `save_bout_prefight` (5.16). The lower-level `save_prefight_data(career_updates, tendency_updates, skill_updates, attribute_updates, profile_updates)` saves every changed section of both fighters in **one transaction**: each pair is re-evaluated and must be green, otherwise nothing at all is saved. `save_prefight_career_statistics` still exists for career statistics alone. New pre-fight sections should be added to `save_prefight_data`.
 
 | Method | What it does |
 |---|---|
@@ -477,6 +477,24 @@ Nothing is entered: for a bout and one of its fighters the API reads a `FighterP
 | `get_bout_profiles(bout_id: int) -> list[dict]` | Every profile saved for a bout, oldest first. |
 | `get_fighter_profiles(fighter_id: int) -> list[dict]` | Every profile saved for a fighter, oldest first. |
 
+### 5.16 A bout's pre-fight data (`bout_prefight`)
+
+Career statistics, tendencies, skills and attributes are kept per **fighter** and reused while recent (amber writes no row), so on their own they don't say which bout they belong to. `bout_prefight` maps each (bout, fighter) to the exact rows used: `profile_id, attribute_id, skill_id, tendency_id, career_stat_id`, stamped with the in-game and real date of the save. One row per bout and fighter (UNIQUE); saving the bout again updates it, and the rows it pointed at before stay in their tables. It cascades with the bout (cancelling a bout removes its links and profiles; the fighters' section rows stay).
+
+`save_bout_prefight(bout_id, sheets)` is what the pre-fight tab's Save calls. `sheets` maps **both** fighters of the bout (and only them) to a `PrefightSheet(career, tendencies, skills, attributes)` with everything on the form. In one transaction it:
+
+1. checks the bout is on a card (status `evented`, or `meta` later);
+2. evaluates every section of both fighters with its own rules (including the profile); **any red refuses the whole save**, listing each problem with its corner;
+3. writes the **green** sections; for **amber** ones reuses the fighter's newest row (amber guarantees it is the recent, unchanged one); writes the profile if it changed;
+4. creates or updates the link rows.
+
+It returns `{changed, fighters: {fighter_id: {written: [sections], reused: [sections], bout_prefight_id}}}`; `changed` is False when everything was amber and the bout was already linked to those rows.
+
+| Method | What it does |
+|---|---|
+| `save_bout_prefight(bout_id: int, sheets: dict[int, PrefightSheet]) -> dict` | Save a bout's pre-fight data for both fighters and link the bout to the rows used (above). |
+| `get_bout_prefight(bout_id: int) -> list[dict]` | One dict per fighter (red corner first): the link row's columns, `corner`, and the linked rows under `profile`, `attributes`, `skills`, `tendencies`, `career_statistics`. Empty if never saved. |
+
 
 ---
 
@@ -504,7 +522,7 @@ Every method returns plain dicts (or lists of them) with exactly these keys. Dat
 
 **Career statistics row** (`get_career_statistics_history`): `career_stat_id, fighter_id, punches_thrown, punches_landed, punches_taken, knockdowns, times_knocked_down, titles_won, titles_defended, total_fans, recorded_in_game_date, recorded_real_date`. `get_career_statistics` returns a `CareerStatistics` with the eight numbers instead.
 
-**Pre-fight career statistics**: `PrefightBaseline(loaded: CareerStatistics, latest: CareerStatistics, has_recent_record: bool, latest_recorded_on: str | None)`; `evaluate_career_update` returns `{state, reason}`.
+**Pre-fight career statistics**: `PrefightBaseline(loaded: CareerStatistics, latest: CareerStatistics, has_recent_record: bool, latest_recorded_on: str | None, is_debut: bool)`; `evaluate_career_update` returns `{state, reason}`.
 
 **Tendencies row** (`get_tendency_history`): `tendency_id, fighter_id`, the nine `TENDENCY_FIELDS`, `recorded_in_game_date, recorded_real_date`. **Pre-fight tendencies**: `TendencyBaseline(loaded: Tendencies, has_recent_record: bool, latest_recorded_on: str | None)`; `evaluate_tendency_update` returns `{state, reason}`.
 
@@ -513,6 +531,8 @@ Every method returns plain dicts (or lists of them) with exactly these keys. Dat
 **Attributes row** (`get_attributes_history`): `attribute_id, fighter_id`, the eleven `ATTRIBUTE_FIELDS` (floats), `recorded_in_game_date, recorded_real_date`. **Pre-fight attributes**: `AttributesBaseline(loaded: Attributes, has_recent_record: bool, latest_recorded_on: str | None)`.
 
 **Profile row** (`get_bout_profiles`, `get_fighter_profiles`): `profile_id, bout_id, fighter_id, wins, losses, draws, ko_wins, weight_lbs, reach_in, age_months, rank (n), is_champion (0/1), ranking_id (n), recorded_in_game_date, recorded_real_date`. **Pre-fight profile**: `FighterProfile(wins, losses, draws, ko_wins, weight_lbs, reach_in, age_months, rank, is_champion, ranking_id)` and `ProfileBaseline` (see 5.15).
+
+**Bout pre-fight** (`get_bout_prefight`): `bout_prefight_id, bout_id, fighter_id, corner ('red'/'blue'), profile_id, attribute_id, skill_id, tendency_id, career_stat_id, recorded_in_game_date, recorded_real_date`, plus `profile`, `attributes`, `skills`, `tendencies`, `career_statistics` (each the linked row as a dict). **Save result** (`save_bout_prefight`): `changed`, `fighters: {fighter_id: {written, reused, bout_prefight_id}}`.
 
 **Card dates** (`get_card_dates`): `bout_date, scheduled_count, has_card`. **Scheduled bout for a date** (`get_scheduled_bouts_for_date`): `bout_id, status, bout_date, scheduled_rounds, is_championship, weight_class_id, weight_class, red_fighter_id, blue_fighter_id, red_name, blue_name, red_last_name, blue_last_name`.
 
@@ -553,6 +573,7 @@ The whole program stores its data in one SQLite file, `data/prizefighters.db`, c
 | `tendencies` | Append-only snapshots of the nine fighting tendencies. | Each value 0-100 (no default); cascades with the fighter. |
 | `skills` | Append-only snapshots of level, XP and the four signature-trait slots. | XP within the level's bar, 1000 at level 10; trait names per group; no gaps; trait level 1-5, XP 0-10, 10 at level 5; a slot's three columns all set or all NULL; cascades with the fighter. |
 | `attributes` | Append-only snapshots of the eleven physical and punch ratings. | Each REAL value 0.5-10.0 on a half step; cascades with the fighter. |
+| `bout_prefight` | Which exact pre-fight rows each bout used, per fighter. | One row per (bout, fighter); foreign keys to the five section tables; cascades with the bout. |
 | `prefight_profiles` | The tale of the tape per bout and fighter, copied at the pre-fight save. | Record numbers >= 0, KO <= wins, age in months >= 0, rank 1-10 or NULL, `ranking_id` without a foreign key (snapshots can be deleted); cascades with the bout. |
 | `gyms` | Boxing gyms. | `gym_name` unique; strength list; three ratings 0-10. |
 | `contracts` | Fighter-gym contracts (kept as history). | Expiry after signing; termination dates both set or both NULL and within the contract's life. `status` is derived at query time. |
@@ -568,6 +589,7 @@ countries --< fighters >-- weight_classes --< bouts >-- (red/blue) fighters
     |            |   `-- skills (many rows per fighter)
     |            |   `-- attributes (many rows per fighter)
     |            |   `-- prefight_profiles (per bout) >-- bouts
+    |            |   `-- bout_prefight (per bout: points at the profile, attributes, skills, tendencies and career rows used) >-- bouts
     |            `-- contracts >-- gyms >-- countries
     `--< arenas >-- cards --< card_bouts >-- bouts
 rankings --< ranking_entries --< ranking_entry_belts      (history: no FK to weight_classes)
@@ -585,7 +607,7 @@ p4p_rankings --< p4p_ranking_entries --< p4p_entry_belts  (history: no FK to wei
 
 ### Schema versions and migrations
 
-`PRAGMA user_version` stores the schema version. `api/database.py` holds the current version (`SCHEMA_VERSION`, now **15**), the full current schema (used only for brand-new databases) and `_migrate(conn, version)` for upgrades.
+`PRAGMA user_version` stores the schema version. `api/database.py` holds the current version (`SCHEMA_VERSION`, now **16**), the full current schema (used only for brand-new databases) and `_migrate(conn, version)` for upgrades.
 
 | Version | Added |
 |---|---|
@@ -604,6 +626,7 @@ p4p_rankings --< p4p_ranking_entries --< p4p_entry_belts  (history: no FK to wei
 | 13 | `skills` (no back-fill) |
 | 14 | `attributes` (no back-fill) |
 | 15 | `prefight_profiles` (no back-fill) |
+| 16 | `bout_prefight`, back-filled from saved profiles: each linked to the newest row of each section recorded on or before the profile's in-game date (skipped if a section has none) |
 
 How `initialize()` works: version 0 (new file) runs the full schema; a lower version runs `_migrate`, which opens one transaction (`BEGIN`), applies each `if version < n:` step in order, sets `user_version`, and commits with the rest. A failure rolls the whole upgrade back. After migrating it makes sure every weight class has a belt and the `game_state` row exists. A **fresh database and a migrated one must end up with identical schemas**: the table SQL for each step is shared between the full schema and `_migrate` (constants such as `_GYMS_SQL`), and this has been checked by comparing `sqlite_master` text. SQLite cannot add a table-level CHECK with `ALTER TABLE`; version 6 shows the pattern for that (rename, recreate, copy, drop, re-index, with a pre-check of the data). `_check_columns` stops startup with a clear message if `CAREER_STAT_FIELDS`, `TENDENCY_FIELDS`, `SKILL_COLUMNS` or `ATTRIBUTE_FIELDS` gains a field its table does not have.
 
@@ -637,6 +660,7 @@ All in `data/` (the folder is the `data_dir` argument of `PrizefighterAPI`).
 | `career_statistics.py` | `CareerStatistics`, snapshots, the pre-fight baseline, indicator rules and save. |
 | `tendencies.py` | `Tendencies`, `TENDENCY_PAIRS`, snapshots, the pre-fight baseline, indicator rules and save. |
 | `attributes.py` | `Attributes`, the two label lists, the half-step rule, snapshots, the pre-fight baseline, indicator rules and save. |
+| `bout_prefight.py` | `PrefightSheet`, saving a bout's pre-fight data for both fighters (write green, reuse amber) and linking the bout to the rows used. |
 | `profiles.py` | `FighterProfile`, `format_age`, reading the tale of the tape, the latest-ranking rule, saving per bout. |
 | `skills.py` | `Skills`, `SignatureTrait`, `SIGNATURE_TRAIT_GROUPS`, the XP rules, snapshots, the pre-fight baseline, indicator rules and save. |
 | `champions.py` | Belts: list, vacate, set, vacate-on-retirement. |
@@ -674,7 +698,8 @@ api = PrizefighterAPI(root)
 - `tests/test_tendencies.py`: 12 cases for tendencies: the red/amber/green rules, the one-year window (including exactly one year), saving and refusing, atomic saves with career statistics, validation, the database CHECK, and upgrading from version 11 and from version 1. `python tests/test_tendencies.py` (add `--quiet`, or `-k name`).
 - `tests/test_skills.py`: 10 cases for skills: XP bar lengths and limits, trait rules, the indicator, round-tripping traits, the one-year window, refused and atomic saves, the database CHECKs, and upgrading from version 12 and from version 1. `python tests/test_skills.py`.
 - `tests/test_attributes.py`: 8 cases for attributes: the field lists, the half-step rule, the indicator, saving and history, the one-year window, refused and atomic saves, the database CHECK, and upgrading from version 13 and from version 1.
-- `tests/test_profiles.py`: 10 cases for the profile: record, weight, reach, age in months, rank and champion from the latest ranking (including a change of champion), red cases, saving and the amber state, atomic saves, a cancelled bout, the database CHECKs, and upgrading from version 14 and from version 1.
+- `tests/test_bout_prefight.py`: 9 cases for linking: the first save, reuse across two bouts (bout 2 points at bout 1's unchanged rows), saving a bout again, one red section refusing everything, refusals, a cancelled bout, the database constraints, and upgrading from version 15 (with the back-fill) and from version 1.
+- `tests/test_profiles.py`: 11 cases for the profile (including debut career statistics): record, weight, reach, age in months, rank and champion from the latest ranking (including a change of champion), red cases, saving and the amber state, atomic saves, a cancelled bout, the database CHECKs, and upgrading from version 14 and from version 1.
 - `tests/ui_smoke_test.py` plus `tests/fake_qt/`: builds every tab against a throwaway tracker using a small stand-in for PySide6 (signals fire; labels, spin boxes, combo boxes, tables and message boxes behave like Qt; nothing is drawn). Run with `PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py` (PowerShell: `$env:PYTHONPATH="tests/fake_qt"; python tests/ui_smoke_test.py`). It then drives the pre-fight Tendencies section (slider and spin box stay in step, indicators, save, clear) the Profile section (champion, rank, debut, record colours), the Skills section (debut fighters, XP ranges, the level-10 and trait-level-5 locks, trait groups in order, save) and the Attributes section (0.5 start, snapping to halves, colour bands, save, clear). The bars are painted by hand, which the fake Qt cannot run. It catches wiring mistakes and wrong keys; only the real app shows how a window looks.
 
 **Habits that have worked well:**

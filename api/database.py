@@ -35,7 +35,8 @@ DB_FILENAME = "prizefighters.db"
 #  13: + skills
 #  14: + attributes
 #  15: + prefight_profiles
-SCHEMA_VERSION = 15
+#  16: + bout_prefight (which pre-fight rows each bout used; back-filled from saved profiles)
+SCHEMA_VERSION = 16
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -215,6 +216,44 @@ _PREFIGHT_PROFILES_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_prefight_profiles_fighter ON prefight_profiles (fighter_id)",
 )
 _PREFIGHT_PROFILES_INDEXES_SQL = ";\n".join(_PREFIGHT_PROFILES_INDEXES)
+
+# Which exact pre-fight rows a bout used, per fighter: the four per-fighter sections are reused from
+# bout to bout while recent (amber), so this table is what ties a bout to its pre-fight data.
+# One row per (bout, fighter); saving the bout again updates it. Deleting the bout deletes it.
+_BOUT_PREFIGHT_SQL = """
+CREATE TABLE IF NOT EXISTS bout_prefight (
+    bout_prefight_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    bout_id               INTEGER NOT NULL REFERENCES bouts (bout_id) ON DELETE CASCADE,
+    fighter_id            INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    profile_id            INTEGER NOT NULL REFERENCES prefight_profiles (profile_id),
+    attribute_id          INTEGER NOT NULL REFERENCES attributes (attribute_id),
+    skill_id              INTEGER NOT NULL REFERENCES skills (skill_id),
+    tendency_id           INTEGER NOT NULL REFERENCES tendencies (tendency_id),
+    career_stat_id        INTEGER NOT NULL REFERENCES career_statistics (career_stat_id),
+    recorded_in_game_date TEXT NOT NULL,                 -- in-game date of the (latest) save
+    recorded_real_date    TEXT NOT NULL,                 -- real-life date of the (latest) save
+    UNIQUE (bout_id, fighter_id)
+)
+"""
+
+# Migration only: link pre-fight data saved before version 16. For each (bout, fighter) with a saved
+# profile, take the newest profile and, from each section, the newest row of that fighter recorded on or
+# before that profile's in-game date (the rows in force when it was saved). Skipped if a section has none.
+_BOUT_PREFIGHT_BACKFILL_SQL = """
+INSERT INTO bout_prefight (bout_id, fighter_id, profile_id, attribute_id, skill_id, tendency_id, career_stat_id,
+                           recorded_in_game_date, recorded_real_date)
+SELECT * FROM (
+    SELECT p.bout_id, p.fighter_id, p.profile_id,
+           (SELECT MAX(attribute_id) FROM attributes x WHERE x.fighter_id = p.fighter_id AND x.recorded_in_game_date <= p.recorded_in_game_date) AS a,
+           (SELECT MAX(skill_id) FROM skills x WHERE x.fighter_id = p.fighter_id AND x.recorded_in_game_date <= p.recorded_in_game_date) AS s,
+           (SELECT MAX(tendency_id) FROM tendencies x WHERE x.fighter_id = p.fighter_id AND x.recorded_in_game_date <= p.recorded_in_game_date) AS t,
+           (SELECT MAX(career_stat_id) FROM career_statistics x WHERE x.fighter_id = p.fighter_id AND x.recorded_in_game_date <= p.recorded_in_game_date) AS c,
+           p.recorded_in_game_date, p.recorded_real_date
+    FROM prefight_profiles p
+    WHERE p.profile_id = (SELECT MAX(profile_id) FROM prefight_profiles q WHERE q.bout_id = p.bout_id AND q.fighter_id = p.fighter_id)
+)
+WHERE a IS NOT NULL AND s IS NOT NULL AND t IS NOT NULL AND c IS NOT NULL
+"""
 
 # Monthly top-10 snapshots. weight_class_id is deliberately NOT a foreign key (and the name is
 # copied): history must survive the division being deleted. add_weight_class never reuses an id
@@ -483,6 +522,8 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_PREFIGHT_PROFILES_INDEXES_SQL};
 
+{_BOUT_PREFIGHT_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -606,6 +647,9 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         conn.execute(_PREFIGHT_PROFILES_SQL)
         for statement in _PREFIGHT_PROFILES_INDEXES:
             conn.execute(statement)
+    if version < 16:
+        conn.execute(_BOUT_PREFIGHT_SQL)
+        conn.execute(_BOUT_PREFIGHT_BACKFILL_SQL)   # pre-fight data saved with version 15, if any
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

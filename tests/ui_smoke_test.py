@@ -116,6 +116,10 @@ def check_prefight_profile(tab, api, bout_id: int) -> None:
     saved = api.get_bout_profiles(bout_id)
     assert [(r["rank"], r["is_champion"], r["age_months"]) for r in saved] == [(1, 1, 443), (2, 0, 431)], saved
 
+    links = api.get_bout_prefight(bout_id)                         # the Save linked the bout to the rows used
+    assert [e["corner"] for e in links] == ["red", "blue"] and links[0]["skills"]["level"] == 1
+    assert links[0]["tendencies"]["body_head"] == 30 and links[0]["profile"]["rank"] == 1
+
     sample = api.get_prefight_profile_baseline(bout_id, tab._current_bout()["red_fighter_id"]).current
     from dataclasses import replace
     html = module.record_html(replace(sample, wins=12, losses=3, draws=1, ko_wins=9))

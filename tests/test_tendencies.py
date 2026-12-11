@@ -261,6 +261,7 @@ def test_upgrade_from_version_11_keeps_data():
             conn.execute("DROP TABLE tendencies")                 # also drops its index
             conn.execute("DROP TABLE IF EXISTS skills")           # (version 13) did not exist at 11 either
             conn.execute("DROP TABLE IF EXISTS attributes")       # (version 14) nor this
+            conn.execute("DROP TABLE IF EXISTS bout_prefight")       # (version 16) did not exist then
             conn.execute("DROP TABLE IF EXISTS prefight_profiles")  # (version 15) did not exist then
             conn.execute("PRAGMA user_version = 11")
         _reopen_and_compare(w, "from v11")

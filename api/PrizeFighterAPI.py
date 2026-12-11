@@ -4,7 +4,7 @@ from pathlib import Path
 
 import logging
 
-from . import arenas, attributes, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, profiles, rankings, records, skills, tendencies, weight_classes
+from . import arenas, attributes, bout_prefight, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, profiles, rankings, records, skills, tendencies, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -33,6 +33,7 @@ from .attributes import (
     AttributesBaseline,
     attribute_field,
 )
+from .bout_prefight import PrefightSheet
 from .profiles import FighterProfile, ProfileBaseline, format_age
 from .skills import (
     MAX_LEVEL,
@@ -90,7 +91,7 @@ __all__ = [
     "MIN_TRAIT_LEVEL", "MAX_TRAIT_LEVEL", "MIN_TRAIT_XP", "MAX_TRAIT_XP", "max_xp_for_level", "xp_bar_length",
     "Attributes", "AttributesBaseline", "ATTRIBUTE_FIELDS", "PHYSICAL_ATTRIBUTE_FIELDS", "PUNCH_ATTRIBUTE_FIELDS",
     "MIN_ATTRIBUTE", "MAX_ATTRIBUTE", "ATTRIBUTE_STEP", "attribute_field",
-    "FighterProfile", "ProfileBaseline", "format_age",
+    "FighterProfile", "ProfileBaseline", "format_age", "PrefightSheet",
 ]
 
 logger = logging.getLogger(__name__)
@@ -429,6 +430,21 @@ class PrizefighterAPI:
             return profiles.get_fighter_profiles(conn, fighter_id)
 
     # --- pre-fight data (saving several sections at once) -------------------
+    def save_bout_prefight(self, bout_id: int, sheets: dict[int, PrefightSheet]) -> dict:
+        """Save a bout's pre-fight data for BOTH fighters in one transaction (what the pre-fight tab's Save does).
+        `sheets` maps each fighter_id of the bout to a `PrefightSheet` of everything on the form. Each section
+        is evaluated: any red refuses the save; green sections are written; amber ones reuse the fighter's
+        newest row; the profile is written if it changed. Then the bout is linked to the exact rows used
+        (`bout_prefight`). Returns `{changed, fighters: {fighter_id: {written, reused, bout_prefight_id}}}`."""
+        with self._connect() as conn:
+            return bout_prefight.save_bout_prefight(conn, bout_id, sheets, game_state.get_in_game_date(conn))
+
+    def get_bout_prefight(self, bout_id: int) -> list[dict]:
+        """The pre-fight data a bout used, one dict per fighter (red corner first): the link row's columns plus
+        the linked rows under `profile`, `attributes`, `skills`, `tendencies`, `career_statistics`."""
+        with self._connect() as conn:
+            return bout_prefight.get_bout_prefight(conn, bout_id)
+
     def save_prefight_data(
         self,
         career_updates: list[tuple[int, CareerStatistics]] | None = None,
@@ -437,7 +453,8 @@ class PrizefighterAPI:
         attribute_updates: list[tuple[int, Attributes]] | None = None,
         profile_updates: list[tuple[int, int]] | None = None,
     ) -> dict:
-        """Save every changed pre-fight section in ONE transaction: all of it or none. Each pair must be green.
+        """LOW-LEVEL: save chosen pre-fight sections in ONE transaction (all or none; each pair must be green)
+        WITHOUT linking them to a bout. The pre-fight tab uses `save_bout_prefight`, which also links them.
         `profile_updates` are `(bout_id, fighter_id)` pairs: the profile itself is read fresh from the database.
         Returns `{career_statistics: [ids], tendencies: [ids], skills: [ids], attributes: [ids], profiles: [ids]}`."""
         with self._connect() as conn:

@@ -270,6 +270,7 @@ def test_upgrade_from_version_12_keeps_data():
         with sqlite3.connect(w.api._db_path) as conn:
             conn.execute("DROP TABLE skills")
             conn.execute("DROP TABLE IF EXISTS attributes")       # (version 14) did not exist at 12 either
+            conn.execute("DROP TABLE IF EXISTS bout_prefight")       # (version 16) did not exist then
             conn.execute("DROP TABLE IF EXISTS prefight_profiles")  # (version 15) nor this
             conn.execute("PRAGMA user_version = 12")
         _reopen_and_compare(w, "from v12")

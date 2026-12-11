@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` can
 
 from api import database                                            # noqa: E402
 from api.PrizeFighterAPI import (                                   # noqa: E402
-    FighterRecord, NewBout, NewFighter, PrizefighterAPI, Skills, format_age,
+    CareerStatistics, FighterRecord, NewBout, NewFighter, PrizefighterAPI, Skills, format_age,
 )
 from tests.helpers import World                                     # noqa: E402
 
@@ -131,6 +131,24 @@ def test_problems_are_red():
         w.close()
 
 
+def test_debut_fighter_can_save_all_zero_career_statistics():
+    """A debut fighter (0-0-0) with no career row from the last year: all zeros is green and saves.
+    A fighter with a fight on his record still has to enter his numbers (red)."""
+    w = World()
+    try:
+        debut = sign(w, "Debut", date(2000, 1, 1))
+        vet = sign(w, "Vet", date(1995, 1, 1), FighterRecord(1, 0, 0, 0))
+        w.api.set_in_game_date(date(2028, 1, 10))                # the all-zero rows from signing are now too old
+        for fighter, expected in ((debut, "green"), (vet, "red")):
+            v = w.api.evaluate_career_update(w.api.get_prefight_career_baseline(fighter), CareerStatistics())
+            say(f"{expected:<5} expected -> {v['state']}: {v['reason']}")
+            assert v["state"] == expected
+        w.api.save_prefight_data(career_updates=[(debut, CareerStatistics())])
+        assert len(w.api.get_career_statistics_history(debut)) == 2
+    finally:
+        w.close()
+
+
 # --------------------------------------------------------------------------- #
 # Saving
 # --------------------------------------------------------------------------- #
@@ -228,6 +246,7 @@ def test_upgrade_from_version_14_keeps_data():
         a, b_ = sign(w, "A", date(1995, 1, 1)), sign(w, "B", date(1996, 6, 15))
         bt = bout(w, a, b_)
         with sqlite3.connect(w.api._db_path) as conn:
+            conn.execute("DROP TABLE IF EXISTS bout_prefight")       # (version 16) did not exist at 14
             conn.execute("DROP TABLE prefight_profiles")
             conn.execute("PRAGMA user_version = 14")
         _reopen_and_compare(w, "from v14")

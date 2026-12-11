@@ -96,6 +96,12 @@ class PrefightBaseline:
     latest: CareerStatistics        # the newest record of ANY age (zeros if none): totals can't fall below it
     has_recent_record: bool         # is there a record from within the last in-game year?
     latest_recorded_on: str | None  # in-game date of the newest record, if any
+    is_debut: bool = False          # no professional fights yet (0-0-0): all zeros are the real numbers
+
+
+def _is_debut(conn: sqlite3.Connection, fighter_id: int) -> bool:
+    row = conn.execute("SELECT wins, losses, draws FROM records WHERE fighter_id = ?", (fighter_id,)).fetchone()
+    return row is not None and row["wins"] == row["losses"] == row["draws"] == 0
 
 
 def _row_to_stats(row: sqlite3.Row) -> CareerStatistics:
@@ -107,16 +113,18 @@ def prefight_baseline(conn: sqlite3.Connection, fighter_id: int, today: date) ->
     row = conn.execute(
         "SELECT * FROM career_statistics WHERE fighter_id = ? ORDER BY career_stat_id DESC LIMIT 1", (fighter_id,)
     ).fetchone()
+    debut = _is_debut(conn, fighter_id)
     if row is None:
-        return PrefightBaseline(CareerStatistics(), CareerStatistics(), False, None)
+        return PrefightBaseline(CareerStatistics(), CareerStatistics(), False, None, debut)
     latest = _row_to_stats(row)
     recent = row["recorded_in_game_date"] >= game_calendar.one_year_before(today).isoformat()
-    return PrefightBaseline(latest if recent else CareerStatistics(), latest, recent, row["recorded_in_game_date"])
+    return PrefightBaseline(latest if recent else CareerStatistics(), latest, recent, row["recorded_in_game_date"], debut)
 
 def evaluate_update(baseline: PrefightBaseline, current: CareerStatistics) -> dict:
     """The indicator for the Career statistics section: {'state': 'red'|'amber'|'green', 'reason': ...}.
 
-    * red:   no record from the last in-game year and nothing entered yet, or the numbers are not allowed
+    * red:   no record from the last in-game year and nothing entered yet (unless the fighter is a debut,
+             0-0-0, whose numbers really are all zero: then green), or the numbers are not allowed
              (anything except total_fans below the fighter's newest record, a negative number, or
              punches_landed above punches_thrown)
     * amber: the record from the last in-game year is loaded and unchanged (nothing new to save)
@@ -135,6 +143,8 @@ def evaluate_update(baseline: PrefightBaseline, current: CareerStatistics) -> di
     if current == baseline.loaded:
         if baseline.has_recent_record:
             return {"state": "amber", "reason": f"Loaded from the record of {baseline.latest_recorded_on}; unchanged, so nothing will be saved."}
+        if baseline.is_debut:
+            return {"state": "green", "reason": "Debut fighter: all-zero career statistics will be saved."}
         return {"state": "red", "reason": "No career statistics from the last in-game year: enter the fighter's current numbers."}
     return {"state": "green", "reason": "Changed: a new career statistics record will be saved."}
 

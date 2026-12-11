@@ -47,6 +47,7 @@ from api.PrizeFighterAPI import (
     TENDENCY_PAIRS,
     CareerStatistics,
     PrefightBaseline,
+    PrefightSheet,
     PrizefighterAPI,
     SignatureTrait,
     Skills,
@@ -1012,39 +1013,33 @@ class PreFightDataTab(QWidget):
         self.status_label.setText("Reset to the loaded values.")
 
     def save(self) -> None:
-        """Write a new record for every green section (both fighters, all in one transaction); amber writes nothing."""
+        """Save the bout's pre-fight data for both fighters in one transaction. The API writes the green
+        sections, reuses the amber ones and links the bout to the exact rows used (bout_prefight)."""
         bout = self._current_bout()
         if bout is None or "red" in self._all_states():
             return
-        career_updates, tendency_updates, skill_updates, attribute_updates, profile_updates = [], [], [], [], []
-        saved: dict[str, list[str]] = {name: [] for name in SECTIONS}
-        for panel, indicators, fighter_id, name in (
-            (self.red, self.red_indicators, bout["red_fighter_id"], bout["red_name"]),
-            (self.blue, self.blue_indicators, bout["blue_fighter_id"], bout["blue_name"]),
-        ):
-            if indicators[CAREER_SECTION].state == "green":
-                career_updates.append((fighter_id, panel.career_values()))
-                saved[CAREER_SECTION].append(name)
-            if indicators[TENDENCY_SECTION].state == "green":
-                tendency_updates.append((fighter_id, panel.tendency_values()))
-                saved[TENDENCY_SECTION].append(name)
-            if indicators[SKILLS_SECTION].state == "green":
-                skill_updates.append((fighter_id, panel.skills_values()))
-                saved[SKILLS_SECTION].append(name)
-            if indicators[ATTRIBUTES_SECTION].state == "green":
-                attribute_updates.append((fighter_id, panel.attributes_values()))
-                saved[ATTRIBUTES_SECTION].append(name)
-            if indicators[PROFILE_SECTION].state == "green":
-                profile_updates.append((bout["bout_id"], fighter_id))   # the API reads the profile itself
-                saved[PROFILE_SECTION].append(name)
-        if not (career_updates or tendency_updates or skill_updates or attribute_updates or profile_updates):
-            self.status_label.setText("Nothing to save: every section is unchanged.")
-            return
+        panels = {bout["red_fighter_id"]: self.red, bout["blue_fighter_id"]: self.blue}
+        sheets = {
+            fighter_id: PrefightSheet(
+                career=panel.career_values(),
+                tendencies=panel.tendency_values(),
+                skills=panel.skills_values(),
+                attributes=panel.attributes_values(),
+            )
+            for fighter_id, panel in panels.items()
+        }
         try:
-            self.api.save_prefight_data(career_updates, tendency_updates, skill_updates, attribute_updates, profile_updates)
+            result = self.api.save_bout_prefight(bout["bout_id"], sheets)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot save", str(exc))
             return
         self._load_panels(bout)   # the saved records are now the loaded ones (amber)
-        parts = [f"{section.lower()} for {' and '.join(names)}" for section, names in saved.items() if names]
-        self.status_label.setText("Saved " + "; ".join(parts) + ".")
+        if not result["changed"]:
+            self.status_label.setText("Nothing to save: every section is unchanged and already linked to this bout.")
+            return
+        names = {bout["red_fighter_id"]: bout["red_name"], bout["blue_fighter_id"]: bout["blue_name"]}
+        lines = []
+        for fighter_id, outcome in result["fighters"].items():
+            written = ", ".join(s.replace("_", " ") for s in outcome["written"]) or "nothing new"
+            lines.append(f"{names[fighter_id]}: saved {written}")
+        self.status_label.setText("Pre-fight data linked to this bout. " + "; ".join(lines) + ". The rest was reused.")
