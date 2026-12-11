@@ -23,7 +23,7 @@ import PySide6.QtWidgets as qt_widgets  # noqa: E402
 if "fake_qt" not in str(getattr(qt_widgets, "__file__", "")):
     sys.exit("This test needs the fake PySide6. Run it with PYTHONPATH=tests/fake_qt (see the docstring).")
 
-from api.PrizeFighterAPI import CareerStatistics, NewBout, NewFighter, NewGym, SignatureTrait, Skills  # noqa: E402
+from api.PrizeFighterAPI import CareerStatistics, NewBout, NewFighter, NewGym, SignatureTrait, Skills, Attributes  # noqa: E402
 from tests.helpers import World  # noqa: E402
 from ui.main_window import MainWindow  # noqa: E402
 
@@ -44,8 +44,8 @@ def main() -> int:
         saturday = world.saturday
         main_bout = api.schedule_bout(NewBout(W, ids[0], ids[1], saturday, 12, True))
         under = api.schedule_bout(NewBout(W, ids[2], ids[3], saturday, 6))
-        api.schedule_bout(NewBout(W, ids[4], ids[5], saturday, 4))
-        api.save_card(saturday, [(main_bout, "MAIN"), (under, "UNDERCARD")], 1, "Smoke test")
+        prelim = api.schedule_bout(NewBout(W, ids[4], ids[5], saturday, 4))
+        api.save_card(saturday, [(main_bout, "MAIN"), (under, "UNDERCARD"), (prelim, "PRELIMINARY")], 1, "Smoke test")
         api.record_ranking(W, [ids[0], ids[1]])
         api.record_p4p(ids[:4])
 
@@ -58,6 +58,7 @@ def main() -> int:
         print(f"OK: built and refreshed {len(names)} tabs: {', '.join(names)}")
         check_prefight_tendencies(dict(window.tabs._tabs)["Pre-fight Data"], api, main_bout)
         check_prefight_skills(dict(window.tabs._tabs)["Pre-fight Data"], api, under)   # fighters with nothing saved yet
+        check_prefight_attributes(dict(window.tabs._tabs)["Pre-fight Data"], api, prelim)
         return 0
     finally:
         world.close()
@@ -83,6 +84,8 @@ def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     module.TREAT_UNBUILT_SECTIONS_AS_READY = True                   # pretend they're built, to try Save
     tab.red.skills_form.level_spin.setValue(1)                     # Skills starts red too: give both a level
     tab.blue.skills_form.level_spin.setValue(2)
+    for panel in (tab.red, tab.blue):                              # ... and Attributes
+        panel.attributes_form.spins["chin"].setValue(6.0)
     tab.save_button.click()
     assert [api.get_tendencies(f).body_head for f in (tab._current_bout()["red_fighter_id"],)] == [30]
     assert tab.red_indicators["Tendencies"].state == "amber", tab.red_indicators["Tendencies"].state
@@ -96,6 +99,42 @@ def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     assert red["speed_power"].value() == 50 and tab.red_indicators["Tendencies"].state == "amber"
     module.TREAT_UNBUILT_SECTIONS_AS_READY = False
     print("OK: pre-fight Tendencies: Clear goes back to the loaded record (amber).")
+
+
+def check_prefight_attributes(tab, api, bout_id: int) -> None:
+    """Drive the Attributes section: 0.5 start, snapping to halves, bar colour bands, save, clear."""
+    import ui.tabs.prefight_data_tab as module
+
+    tab.bout_combo.setCurrentIndex(tab.bout_combo.findData(bout_id))
+    form = tab.red.attributes_form
+    red_id = tab._current_bout()["red_fighter_id"]
+    assert len(form.spins) == 11 and form.values() == Attributes()      # fighter 4: nothing recorded
+    assert tab.red_indicators["Attributes"].state == "red" and "starts at 0.5" in tab.red.attributes_note.text()
+
+    colours = {}
+    for value in (3.5, 4.0, 7.0, 7.5, 9.5, 10.0):
+        form.spins["speed"].setValue(value)
+        colours[value] = module.attribute_colour(form.bars["speed"].value)
+    assert colours == {3.5: "#d32f2f", 4.0: "#f9a825", 7.0: "#f9a825", 7.5: "#43a047", 9.5: "#43a047", 10.0: "#1b5e20"}, colours
+    form.spins["cross"].setValue(6.3)                              # typed off-step: snapped to 6.5
+    assert form.spins["cross"].value() == 6.5 and form.bars["cross"].value == 6.5
+    assert tab.red_indicators["Attributes"].state == "green"
+
+    module.TREAT_UNBUILT_SECTIONS_AS_READY = True
+    for panel in (tab.red, tab.blue):                              # the other built sections start red too
+        panel.skills_form.level_spin.setValue(1)
+        panel.tendency_rows["body_head"].spin.setValue(20)
+    tab.blue.attributes_form.spins["chin"].setValue(9.0)
+    tab.save_button.click()
+    saved = api.get_attributes(red_id)
+    assert saved == Attributes(speed=10.0, cross=6.5), saved
+    assert tab.red_indicators["Attributes"].state == "amber" and "Loaded from the record" in tab.red.attributes_note.text()
+    form.spins["chin"].setValue(8.0)
+    tab.clear_button.click()
+    assert form.values() == saved and tab.red_indicators["Attributes"].state == "amber"
+    module.TREAT_UNBUILT_SECTIONS_AS_READY = False
+    print(f"OK: pre-fight Attributes: 0.5 start, half steps, colour bands, save -> amber, clear. "
+          f"Status: {tab.status_label.text()}")
 
 
 def check_prefight_skills(tab, api, bout_id: int) -> None:
@@ -134,8 +173,9 @@ def check_prefight_skills(tab, api, bout_id: int) -> None:
     assert form.values() == Skills(10, 1000, (SignatureTrait("Rage", 2, 7), None, None, None))
 
     module.TREAT_UNBUILT_SECTIONS_AS_READY = True
-    for panel in (tab.red, tab.blue):                              # their tendencies start red too
+    for panel in (tab.red, tab.blue):                              # their tendencies and attributes start red too
         panel.tendency_rows["body_head"].spin.setValue(10)
+        panel.attributes_form.spins["jab"].setValue(3.0)
     tab.blue.skills_form.xp_spin.setValue(20)
     tab.save_button.click()
     red_id = tab._current_bout()["red_fighter_id"]

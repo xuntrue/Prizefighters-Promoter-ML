@@ -4,7 +4,7 @@ from pathlib import Path
 
 import logging
 
-from . import arenas, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, rankings, records, skills, tendencies, weight_classes
+from . import arenas, attributes, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, rankings, records, skills, tendencies, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -22,6 +22,17 @@ from .cards import CARD_CATEGORIES, MAX_VENUES
 from .gyms import GYM_STRENGTHS, NewGym
 from .career_statistics import CAREER_STAT_FIELDS, CareerStatistics, PrefightBaseline, evaluate_update
 from .p4p_rankings import MAX_P4P
+from .attributes import (
+    ATTRIBUTE_FIELDS,
+    ATTRIBUTE_STEP,
+    MAX_ATTRIBUTE,
+    MIN_ATTRIBUTE,
+    PHYSICAL_ATTRIBUTE_FIELDS,
+    PUNCH_ATTRIBUTE_FIELDS,
+    Attributes,
+    AttributesBaseline,
+    attribute_field,
+)
 from .skills import (
     MAX_LEVEL,
     MAX_TRAIT_LEVEL,
@@ -76,6 +87,8 @@ __all__ = [
     "Tendencies", "TendencyBaseline", "TENDENCY_FIELDS", "TENDENCY_PAIRS", "TENDENCY_MIN", "TENDENCY_MAX", "TENDENCY_DEFAULT",
     "Skills", "SignatureTrait", "SkillsBaseline", "SIGNATURE_TRAIT_GROUPS", "MIN_LEVEL", "MAX_LEVEL", "MIN_XP",
     "MIN_TRAIT_LEVEL", "MAX_TRAIT_LEVEL", "MIN_TRAIT_XP", "MAX_TRAIT_XP", "max_xp_for_level", "xp_bar_length",
+    "Attributes", "AttributesBaseline", "ATTRIBUTE_FIELDS", "PHYSICAL_ATTRIBUTE_FIELDS", "PUNCH_ATTRIBUTE_FIELDS",
+    "MIN_ATTRIBUTE", "MAX_ATTRIBUTE", "ATTRIBUTE_STEP", "attribute_field",
 ]
 
 logger = logging.getLogger(__name__)
@@ -365,21 +378,49 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return skills.get_history(conn, fighter_id)
 
+    # --- attributes: physical and punch ratings (append-only history) -------
+    def add_attributes(self, fighter_id: int, values: Attributes) -> int:
+        """Append an attributes snapshot stamped with the current in-game date; returns its attribute_id."""
+        with self._connect() as conn:
+            return attributes.add_attributes(conn, fighter_id, values, game_state.get_in_game_date(conn))
+
+    def get_attributes(self, fighter_id: int) -> Attributes | None:
+        """The fighter's newest attributes snapshot, or `None` if none was ever recorded."""
+        with self._connect() as conn:
+            return attributes.get_latest(conn, fighter_id)
+
+    def get_prefight_attributes_baseline(self, fighter_id: int) -> AttributesBaseline:
+        """What the pre-fight Attributes form starts from: the snapshot from the last in-game year, else all 0.5."""
+        with self._connect() as conn:
+            return attributes.prefight_baseline(conn, fighter_id, game_state.get_in_game_date(conn))
+
+    @staticmethod
+    def evaluate_attributes_update(baseline: AttributesBaseline, current: Attributes) -> dict:
+        """The red/amber/green verdict for the Attributes form: `{state, reason}`. Pure; touches no database."""
+        return attributes.evaluate_update(baseline, current)
+
+    def get_attributes_history(self, fighter_id: int) -> list[dict]:
+        """Every attributes snapshot of one fighter, oldest first."""
+        with self._connect() as conn:
+            return attributes.get_history(conn, fighter_id)
+
     # --- pre-fight data (saving several sections at once) -------------------
     def save_prefight_data(
         self,
         career_updates: list[tuple[int, CareerStatistics]] | None = None,
         tendency_updates: list[tuple[int, Tendencies]] | None = None,
         skill_updates: list[tuple[int, Skills]] | None = None,
+        attribute_updates: list[tuple[int, Attributes]] | None = None,
     ) -> dict:
         """Save every changed pre-fight section in ONE transaction: all of it or none. Each pair must be green.
-        Returns `{career_statistics: [ids], tendencies: [ids], skills: [ids]}`."""
+        Returns `{career_statistics: [ids], tendencies: [ids], skills: [ids], attributes: [ids]}`."""
         with self._connect() as conn:
             today = game_state.get_in_game_date(conn)
             return {
                 "career_statistics": career_statistics.save_prefight_updates(conn, career_updates or [], today),
                 "tendencies": tendencies.save_prefight_updates(conn, tendency_updates or [], today),
                 "skills": skills.save_prefight_updates(conn, skill_updates or [], today),
+                "attributes": attributes.save_prefight_updates(conn, attribute_updates or [], today),
             }
 
     # --- rankings (monthly top-10 snapshots) -------------------------------

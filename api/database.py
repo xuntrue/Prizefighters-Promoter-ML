@@ -6,6 +6,7 @@ from typing import Iterator
 
 import sqlite3
 
+from .attributes import ATTRIBUTE_FIELDS, ATTRIBUTE_STEP, MAX_ATTRIBUTE, MIN_ATTRIBUTE
 from .career_statistics import CAREER_STAT_FIELDS
 from .skills import (
     MAX_LEVEL, MAX_TRAIT_LEVEL, MAX_TRAIT_XP, MIN_LEVEL, MIN_TRAIT_LEVEL, MIN_TRAIT_XP, MIN_XP,
@@ -32,7 +33,8 @@ DB_FILENAME = "prizefighters.db"
 #  11: + gyms, contracts
 #  12: + tendencies
 #  13: + skills
-SCHEMA_VERSION = 13
+#  14: + attributes
+SCHEMA_VERSION = 14
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -165,6 +167,24 @@ CREATE TABLE IF NOT EXISTS skills (
 )
 """
 _SKILLS_INDEX = "CREATE INDEX IF NOT EXISTS idx_skills_fighter ON skills (fighter_id, skill_id)"
+
+# Append-only history of physical and punch attributes (pre-fight data): 0.5 to 10.0 in steps of 0.5.
+# REAL is exact for halves; the CHECK keeps every value on a half step. Columns come from ATTRIBUTE_FIELDS.
+_ATTRIBUTE_COLUMNS = ",\n".join(
+    f"    {name:<13} REAL NOT NULL CHECK ({name} BETWEEN {MIN_ATTRIBUTE} AND {MAX_ATTRIBUTE} "
+    f"AND {name} / {ATTRIBUTE_STEP} = CAST({name} / {ATTRIBUTE_STEP} AS INTEGER))"
+    for name in ATTRIBUTE_FIELDS
+)
+_ATTRIBUTES_SQL = f"""
+CREATE TABLE IF NOT EXISTS attributes (
+    attribute_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    fighter_id            INTEGER NOT NULL REFERENCES fighters (fighter_id) ON DELETE CASCADE,
+{_ATTRIBUTE_COLUMNS},
+    recorded_in_game_date TEXT NOT NULL,                 -- in-game date this snapshot was added
+    recorded_real_date    TEXT NOT NULL                  -- real-life date this snapshot was added
+)
+"""
+_ATTRIBUTES_INDEX = "CREATE INDEX IF NOT EXISTS idx_attributes_fighter ON attributes (fighter_id, attribute_id)"
 
 # Monthly top-10 snapshots. weight_class_id is deliberately NOT a foreign key (and the name is
 # copied): history must survive the division being deleted. add_weight_class never reuses an id
@@ -425,6 +445,10 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_SKILLS_INDEX};
 
+{_ATTRIBUTES_SQL};
+
+{_ATTRIBUTES_INDEX};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -539,12 +563,21 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         # No backfill: a fighter's first skills snapshot is entered on the pre-fight tab.
         conn.execute(_SKILLS_SQL)
         conn.execute(_SKILLS_INDEX)
+    if version < 14:
+        # No backfill: a fighter's first attributes snapshot is entered on the pre-fight tab.
+        conn.execute(_ATTRIBUTES_SQL)
+        conn.execute(_ATTRIBUTES_INDEX)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 def _check_columns(conn: sqlite3.Connection) -> None:
-    """Fail loudly if CAREER_STAT_FIELDS, TENDENCY_FIELDS or SKILL_COLUMNS gained a field that its table does not have yet."""
-    for table, wanted in (("career_statistics", CAREER_STAT_FIELDS), ("tendencies", TENDENCY_FIELDS), ("skills", SKILL_COLUMNS)):
+    """Fail loudly if a pre-fight field list gained a field that its table does not have yet."""
+    for table, wanted in (
+        ("career_statistics", CAREER_STAT_FIELDS),
+        ("tendencies", TENDENCY_FIELDS),
+        ("skills", SKILL_COLUMNS),
+        ("attributes", ATTRIBUTE_FIELDS),
+    ):
         existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
         missing = [name for name in wanted if name not in existing]
         if missing:
