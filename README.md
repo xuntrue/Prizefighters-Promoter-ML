@@ -1,0 +1,241 @@
+# Prizefighters 2 Promoter Tracker
+
+A desktop program (Python, PySide6, SQLite) that logs and tracks everything about a boxing promotion in the mobile game **Prizefighters 2** ("Be the Promoter" mode): fighters, gyms, bouts, cards, rankings, championships and career statistics. The goal is a clean, history-keeping dataset for **data analysis and a machine-learning model that predicts bout outcomes** (a public GitHub portfolio project).
+
+Repository folder name: `Prizefighters-Promoter-ML`. The author works on Windows.
+
+> **How to use this file.** It is written to be pasted as the first message of a new conversation with an AI assistant. Read it all, then do what the user asks next. The detailed API reference is in `api/documentation.md`.
+
+---
+
+## 0. For the AI assistant: ground rules
+
+1. **The UI never touches SQLite.** Tabs call `api/PrizefighterAPI.py` (the facade) and nothing else from `api/`. Business rules live in the API; the UI re-validates only for friendlier messages and disabled buttons.
+2. **History is kept.** Do not overwrite things that should be history (career statistics, rankings, contracts, retirements). Stamp new records with both the **in-game date** and the **real date**.
+3. **Never make a destructive migration.** The user's real database already holds 104 fighters. Any schema change needs a version bump, a migration step, and a test of upgrading from the previous version *and* from version 1 (checklist in `api/documentation.md` section 11).
+4. **State your assumptions, then build.** The user usually ends a request with "Does that make sense?" or "Any questions?". Answer briefly, list the assumptions you are making, build the feature, and ask at most one real question at the end. Prefer a small, concrete question about a rule over a long list.
+5. **Test before you hand work over, and say what was and wasn't tested.** You cannot run the real PySide6 UI in a sandbox (no display). Test the API against a throwaway database, and the UI logic with the stand-in in `tests/fake_qt` (section 9). Be honest that appearance and spacing are untested and ask the user to try it.
+6. **The user edits files locally.** They have changed their own copies (for example `schedule_bouts_tab.py` with their own TODO notes and a reordered form, the default weight class list, country sorting). Before changing a UI file, ask for their current version, or give a precise patch and say which functions changed. When you deliver whole files, list exactly which ones to replace; changes usually span several files (API + UI + `main_window.py`).
+7. **Confirmation pop-ups for anything hard to undo**: Confirm/Cancel (Cancel is the default button) for significant changes; typing the exact name for the most destructive (retiring a fighter, deleting a weight class). Show every `ValueError` message from the API in a warning box.
+8. **Deliver files** into the project's folder structure and present them. Keep replies short enough to read on a phone; use bullets for lists of rules.
+
+---
+
+## 1. The game and the project
+
+In Prizefighters 2 the player is a **boxing promoter**. They sign fighters, decide matchups, assemble boxing cards (events), pick venues, and watch fighters rise through weight-class rankings and win championship belts. The game has its own calendar, its own rankings (computed by an Elo system inside the game) and its own career statistics.
+
+This program is the player's **logbook**. They enter what happens in the game; the tracker enforces the game's rules, remembers history, and builds a dataset. A later step will use the collected pre-fight data to predict outcomes.
+
+Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and promotes fighters through separate **contracts**; a **division** is a weight class; a **belt** is a division's championship; a **bout** is one fight; a **card** is one Saturday's event of several bouts; a **P4P** (pound-for-pound) ranking ranks fighters regardless of weight.
+
+---
+
+## 2. Current state
+
+**Working** (all in one tabbed window; tab order in the app): Add Fighters, Edit Fighters, Gyms, Schedule Bouts, Cards, Pre-fight Data, Rankings, P4P Rankings, Settings.
+
+| Area | Status |
+|---|---|
+| Signing fighters, editing, retiring, vacating belts | Done |
+| Weight classes (user-defined), belts, championships rules | Done (belts change only by vacating/retiring; crowning needs results, see below) |
+| Gyms and fighter-gym contracts (sign in Gyms tab, terminate in Edit Fighters) | Done |
+| In-game calendar (Mon/Fri/Sat only, 28-day months) and in-game date setting | Done |
+| Scheduling bouts, assembling cards (order, headline, slogan, venue choice) | Done |
+| Arenas from `arenas.csv`; venue selection algorithm | Done (21 hand-checked tests) |
+| Career statistics (append-only history) | Done; pre-fight refresh works for the Career statistics section only |
+| Monthly division rankings (top 10) and P4P ranking (top 15) | Done |
+| Pre-fight data tab | **Partly built**: layout, navigator, Career statistics section + indicators + save. The Profile, Attributes, Skills and Tendencies sections are empty placeholders, so **Save is disabled** (see section 12). |
+| Recording fight **results** (the `completed` stage) | **Not built** |
+
+**The user's real database** has 104 fighters signed in earlier versions. Their career statistics were deliberately not back-filled, and some of their dates may not be valid game dates (the calendar rules came later). The code tolerates both.
+
+---
+
+## 3. Environment and commands
+
+- Python 3.10+ (the code uses `X | None` annotations; the user's tracebacks look like Python 3.13), PySide6, SQLite 3.24+ (upserts). Only PySide6 needs installing: `pip install PySide6`.
+- Run the program from the project folder: `python main.py`
+- The `data/` folder (user-owned) holds `countries.csv`, `country_flags/<A2>.png`, `arenas.csv` and the generated `prizefighters.db`. Suggest `data/*.db` in `.gitignore`.
+- Tests (no PySide6, no display, never touch `data/`):
+
+```
+python tests/test_arena_selector.py            # 21 venue-selector cases (--quiet, -k name)
+PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refreshes every tab with a fake Qt
+# Windows PowerShell:  $env:PYTHONPATH = "tests/fake_qt"; python tests/ui_smoke_test.py
+```
+  Never leave `tests/fake_qt` on `PYTHONPATH` when running the real program.
+
+---
+
+## 4. Project structure
+
+```
+Prizefighters-Promoter-ML/
+├── main.py                  entry point: builds PrizefighterAPI, shows MainWindow (error dialog if startup fails)
+├── README.md                this file
+├── api/                     everything except windows
+│   ├── documentation.md     API reference (read it before changing the API)
+│   ├── PrizefighterAPI.py   THE FACADE: the only module the UI imports
+│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 11), seeds
+│   ├── game_calendar.py     pure calendar rules
+│   ├── game_state.py        the current in-game date
+│   ├── countries.py, arenas.py        CSV loading and syncing
+│   ├── weight_classes.py, fighters.py, records.py, career_statistics.py
+│   ├── champions.py, bouts.py, cards.py
+│   ├── rankings.py, p4p_rankings.py
+│   └── gyms.py, contracts.py
+├── ui/
+│   ├── main_window.py       QMainWindow with a QTabWidget (1320x780); calls tab.refresh() when a tab is shown
+│   ├── dialogs.py           TypeToConfirmDialog (type the name to confirm), confirm_warning (Confirm/Cancel)
+│   ├── widgets.py           make_table, record_text, GameDatePicker (year/month/week/day -> valid game date)
+│   └── tabs/                add_fighters_tab, edit_fighters_tab, gyms_tab, schedule_bouts_tab, cards_tab,
+│                            prefight_data_tab, rankings_tab, p4p_rankings_tab, settings_tab
+├── tests/                   helpers.py, test_arena_selector.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
+└── data/                    the user's files (not produced by the assistant)
+```
+
+---
+
+## 5. Architecture and code conventions
+
+- **Layers:** `ui/tabs` -> `api/PrizefighterAPI` (facade) -> `api/<area>.py` modules -> `api/database.py` -> SQLite. Area modules take an open `sqlite3.Connection` first; only the facade opens connections (one transaction per call: commit on success, roll back on any exception) and reads "today" (the in-game date).
+- **Facade layout:** methods are grouped under `# --- section ---` comments; inputs are frozen dataclasses (`NewFighter`, `FighterRecord`, `NewBout`, `CareerStatistics`, `NewGym`); outputs are plain dicts. `__all__` lists what the UI may import (constants and a few pure helpers too).
+- **Errors:** a broken rule raises `ValueError` with a user-ready message; several problems are collected and joined with newlines. Single lookups return `None` when nothing is found.
+- **Dates** are real `date` objects in Python and ISO `YYYY-MM-DD` text in SQLite and in returned dicts.
+- **Schema versioning:** `PRAGMA user_version`; the full schema (new databases) and `_migrate` (upgrades) share the same SQL constants so both give identical schemas.
+- **UI patterns** used by every tab: left/right panels; `make_table` for read-only selectable tables; each tab has `refresh()` (called when shown, must not wipe work in progress); a status/message label that sits *outside* any disabled container so it stays readable; searchable editable combo boxes for long fighter lists; `blockSignals` while refilling widgets; `QMessageBox.warning` for API errors.
+- **Style:** `from __future__ import annotations`, type hints, short module docstrings explaining the rules, comments for *why*.
+
+---
+
+## 6. The game rules the program models
+
+### The calendar
+Game months have exactly 4 weeks and only three days per week exist: **Monday, Friday, Saturday**. They map onto real dates by anchoring on Mondays: the first four Mondays of a real month are weeks 1-4 of that game month; Friday = Monday + 4, Saturday = Monday + 5 (a Saturday can land in the next real month and still belongs to the earlier game month); a real month's **fifth Monday and its Friday/Saturday are skipped**. The in-game date can only be set to such valid dates. Details and helper functions: `api/documentation.md` section 4.
+
+### Who does what, and when
+- **Bouts only happen on Saturdays.** Bout **scheduling requests can only be made on a Monday or Friday**. **Rankings** are recorded on a Monday or Friday, once per game month. **Pre-fight data** is collected on the **Friday before** the bout.
+- A bout moves through **four stages**: `scheduled` (two fighters matched) -> `evented` (placed on a card) -> `meta` (pre-fight data collected) -> `completed` (results recorded). Only the first two transitions are implemented.
+
+### Fighters
+Signed with first/last name, optional nickname (placement Prefix/Middle/Suffix; shown in single quotes), hometown, country (A-2 code), birthdate, weight (100-400 lbs), reach (63-75 in), stance (Orthodox/Southpaw), style (In Fighter/Out Boxer/Brawler/Boxer Puncher) and a professional record (wins, KO wins, losses, draws; KO wins <= wins). Signing creates the record and an all-zero career statistics row. A fighter's weight class is derived from their weight at signing and kept; on edit it is re-derived only if the weight changes. Retiring (as of the in-game date) needs no pending bouts, vacates their belts and ends their gym contract; retired fighters stay in the database but are not offered anywhere and cannot be edited.
+
+### Weight classes and championships
+Defaults are the standard professional divisions from Minimumweight (105) to Heavyweight (no limit); the user edits them in Settings. Limits are inclusive; the minimum is derived (previous max + 1; floor 100). Names unique, maxima unique, at most one open-ended class. Each class has one belt (vacant at first). A bout can be for the title only if the belt is vacant or the champion is one of the two fighters, it is 12 rounds, and no other title bout is pending in that division. A champion may keep a belt after moving up a division; they lose it by vacating (or being stripped; not distinguished yet) or retiring.
+
+### Bouts and cards
+Scheduling needs: same division (the stored class), active fighters, a red and a blue corner (red-corner bias is real, so the corner is recorded), a future Saturday, rounds in {3,4,6,8,10,12}, no double-booking on the same date. A card is one per Saturday, with categories MAIN (exactly 1), COMAIN (0 or 1), UNDERCARD, PRELIMINARY in that running order, an auto headline (`Red last vs Blue last`, plus 2, 3... if the pair has met before), an optional slogan ("Rumble in the Jungle") and a venue. **Venue choice** offers up to five arenas: fan base = latest `total_fans` of the MAIN and CO-MAIN fighters; only arenas that can be sold out (capacity <= fans); closest to the fan base first; with one arena in the red fighter's country, one in the blue fighter's country and one in the US where possible; if none can be sold out (including fans = 0) the five smallest arenas. Saving a card asks the user to confirm the order and labels.
+
+### Career statistics
+Eight numbers per fighter (`punches_thrown, punches_landed, punches_taken, knockdowns, times_knocked_down, titles_won, titles_defended, total_fans`), stored as an **append-only history**: a new snapshot each time any value changes. All >= 0 and `punches_landed <= punches_thrown`. Cumulative totals may never decrease **except `total_fans`**.
+
+### Rankings
+Per division, once per game month: the top 10 fighters (best first), restricted to active fighters whose **current weight is within the division's limits**. A snapshot freezes each fighter's record, the belts they held (a lower-division champion can appear in a higher division and keep his belt) and the division's champion. History survives a division being deleted. The workflow is "copy last month's list, edit, record". The **P4P** ranking is the same idea for the whole promotion: top 15, any active fighter, and each entry stores the division the fighter was in at the time.
+
+### Gyms and contracts
+Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead Uppercut, Rear Uppercut) and three 0-10 ratings (training coach, conditioning coach, fight promoter). The game's belief is that fighters with a gym do better; so far this is only recorded for analysis. A contract (fighter, gym, signed in-game + real date, expiration in-game date) is separate from signing with the promotion; one active contract per fighter; the fighter can terminate early (done in the Edit Fighters tab); expired and terminated contracts remain as history.
+
+---
+
+## 7. Data model at a glance
+
+19 tables: `game_state`, `countries`, `weight_classes`, `fighters`, `records`, `champion`, `bouts`, `career_statistics`, `rankings`, `ranking_entries`, `ranking_entry_belts`, `p4p_rankings`, `p4p_ranking_entries`, `p4p_entry_belts`, `arenas`, `cards`, `card_bouts`, `gyms`, `contracts`. Columns, constraints, version history and the relationship diagram are in `api/documentation.md` section 7. Patterns: derived rather than stored (weight class minimum, contract status, "active"); snapshot tables copy names and numbers and have no foreign key to `weight_classes`; reference data from CSV files is upserted at startup and never deleted.
+
+---
+
+## 8. The UI, tab by tab
+
+- **Add Fighters.** Left: the inputs (names, nickname + placement, hometown, country combo "A2 - Name" with flag icons sorted by code, birthday as month + day + year with a **Random day** button (day "—" means unset), weight, reach, stance, style, record in a 2x2 grid whose KO box can never exceed wins). Right: live preview (name, flag, hometown/country, age in years and months at the in-game date, weight class, reach, stance, style, record) and the **read-only** in-game date. "Sign fighter" lists every missing required field in one pop-up.
+- **Edit Fighters.** Left: three live search boxes (ID, first name, last name) over a sortable table of **active** fighters. Right: the same fields for the chosen fighter; a module flag `EDIT_RECORD = True` controls whether the record fields are shown and written (meant to be switched off later). **Update fighter** shows a Confirm pop-up listing each change (old -> new, plus a weight class change). **Revert** reloads. **Retire fighter** asks to type the full name (mentions belts and contract that will end). **Vacate belt** (pick one if several) and **Terminate gym contract** use Confirm pop-ups. The header shows the fighter's belts and gym.
+- **Gyms.** Left: gym table (with a "Fighters" count of active contracts) and a form to add/save/delete. Right: the selected gym's contracts (checkbox for past ones), and a form to sign a fighter (searchable picker of fighters without a contract; expiration chosen with the `GameDatePicker`, default one year ahead).
+- **Schedule Bouts.** A banner says whether scheduling is open (Mon/Fri). Choose weight class, one of the next 26 Saturdays, rounds (default 10). Red and blue corner pickers sit **side by side** with stats rows below for comparing the two (age, wins, knockouts with %, losses, draws). The Championship checkbox only enables when allowed (with the reason shown) and locks rounds to 12. A table lists all pending bouts; "Cancel selected bout" works for `scheduled` ones.
+- **Cards.** Left: date picker and that date's scheduled bouts (most rounds first, then bout id). Middle buttons: **Main ->**, **Co-main ->**, **Undercard ->**, **Preliminary ->**, **<- Remove**. Right: the card (running order, Move up/down within a category, swapping main/co-main by selecting an on-card bout and pressing the other slot), headline, slogan box, fan base summary, the five venue options with the reason for each, **Save card** (review pop-up) and **Delete card**. An existing card for a date loads for editing.
+- **Pre-fight Data.** Top: bout navigator (bouts that are on a card, with Previous/Next). Left/right: red and blue panels, each with five small tabs (Profile, Attributes, Skills, Tendencies, Career statistics). Bottom: ten indicators (5 per fighter), **Clear** and **Save**. Only the Career statistics tab works (section 12).
+- **Rankings.** Choose a division (shown with its weight range and "(recorded)" when done), start from last month's list (retired or out-of-range fighters dropped and named), Move up/down/Remove, add from a searchable picker limited to eligible fighters, **Record rankings**. The right side browses history (filter by division, including deleted divisions) and can delete a snapshot to redo that month.
+- **P4P Rankings.** The same for the top 15 across all divisions, with a Division column that is saved with each entry.
+- **Settings.** In-game date via year/month/week/weekday pickers (only valid game dates) with a Confirm pop-up that warns about data gaps (and louder when going backwards). Weight classes: table of name, minimum, maximum; add/save/delete; deleting needs the class name typed and names the champion who will lose the belt.
+
+---
+
+## 9. Testing and its limits
+
+- **API:** exercised with throwaway databases in a sandbox: rule violations, atomicity (a failed call changes nothing), and migrations (every schema change was tested from the previous version and from version 1, comparing the new tables' SQL with a fresh database's).
+- **UI logic:** exercised by running the real tab code against `tests/fake_qt` (signals fire; labels, spin boxes, combos, tables and message boxes behave like Qt) with a real throwaway database. This found real bugs during development. **It cannot show what the windows look like.** Appearance and spacing have only ever been judged by the user running the real app; ask for screenshots or descriptions when layout matters.
+- `tests/test_arena_selector.py` was also validated by breaking the selector on purpose in four ways and confirming the tests failed.
+- The sandbox where the assistant works has no PySide6, no display and no network.
+
+---
+
+## 10. Decisions and assumptions already made (so you don't re-ask)
+
+- Gym strength "Read Hook" in the original request was taken as a typo for **"Rear Hook"**.
+- **One card per Saturday**; saving again replaces it. Cards list a date's scheduled bouts with the **most rounds first**.
+- "Can be sold out" means capacity **<=** the fan base (equal counts).
+- A weight class that has ever had a fighter or bout cannot be deleted (fighters are never re-homed automatically).
+- Division rankings can be recorded **any Monday or Friday** of a game month (not only week 1), once per division per month.
+- Retiring a fighter requires cancelling their pending bouts first; it vacates belts and ends their gym contract.
+- A contract is active while the in-game date is before its expiration; one contract at a time; gym names are unique ignoring case.
+- Career statistics: no back-fill for fighters signed earlier (no row = zeros). In the pre-fight tab, with no record in the last in-game year the form starts at 0 and turns **green once valid numbers are entered** (otherwise that fighter could never be saved); totals may not fall below the newest record of any age (except `total_fans`).
+- The pre-fight navigator lists every bout that is on a card, whatever today's weekday (it only mentions Friday).
+- Weight class ids are never reused if they appear in ranking history; history tables copy names.
+- The bout status stays `evented` after a pre-fight save for now.
+
+---
+
+## 11. How the user likes to work
+
+- Describes features in prose and bullet lists, often as a stream of related rules, usually ending with "Any questions?" / "Does that make sense?". Wants brief confirmation of understanding, then working code.
+- Likes **skeleton-first** for big screens (layout only, then behaviour in later steps) and builds features in small increments.
+- Values data quality: validation with clear messages, history kept, both dates stamped, nothing silently changed. Wants confirmation steps on risky actions.
+- Wants tests that are independent of the main program (the `tests/` folder) and to *see the results* of test runs.
+- Wants to keep editing the code himself, so keep files readable, comments explaining the rules, and say what changed.
+- Career goal: data analyst / data science; the project doubles as a portfolio piece, so clean structure and documentation matter.
+
+---
+
+## 12. Open questions and roadmap
+
+**Unanswered questions (ask again only if the work depends on them):**
+1. Should vacating/stripping a belt be logged as an event (who, which belt, when, reason: vacated or stripped)? Today a belt just becomes vacant and leaves no trace outside later ranking snapshots.
+2. Should the Cards tab list scheduled bouts with the **fewest** rounds first instead?
+3. Should division rankings also record each ranked fighter's home division (already done for P4P)?
+4. Does the game offer fixed contract lengths (e.g. 1-5 years)? If so, replace the expiry pickers with a length choice.
+5. Should deleting a weight class re-home its fighters into the class that now covers their weight, instead of being blocked?
+6. **What fields belong on the Profile, Attributes, Skills and Tendencies tabs of the pre-fight tab?** (This blocks the next step.)
+7. Confirm: with no record from the last in-game year, the career statistics indicator goes green once valid numbers are entered (the current behaviour).
+
+**Next steps, roughly in order:**
+1. Define and build the other four pre-fight sections; as each gets real indicator logic the Save button becomes usable. (Until then set `TREAT_UNBUILT_SECTIONS_AS_READY = True` at the top of `prefight_data_tab.py` to test saving career statistics; it is `False` by default.) After a successful pre-fight save the bout should move `evented -> meta`.
+2. **Record results** (the `completed` stage): winner, method, rounds, whatever fight data the user wants; update records and career statistics; crown champions (`set_champion` exists but is unused); keep title lineage; handle belt changes.
+3. Belt event log (question 1), a retired-fighters view and a way to reinstate (`reinstate_fighter` exists, no UI).
+4. Analysis notebooks and the outcome-prediction model on the collected data.
+
+---
+
+## 13. Gotchas
+
+- The 104 existing fighters: their in-game dates may not be valid game dates, and they have no career statistics rows. The saved in-game date itself may be invalid; Settings flags it and offers the next valid one.
+- `advance_in_game_date`, `set_champion`, `reinstate_fighter` and `create_record`/`delete_record` exist in the API but have no UI.
+- SQLite: foreign keys are only enforced because each connection runs `PRAGMA foreign_keys = ON`; `ALTER TABLE` cannot add a table-level CHECK (rebuild the table, as migration 6 does); `INTEGER PRIMARY KEY` ids can be reused after deleting the highest row (hence the explicit weight-class id allocation).
+- Python `date` vs ISO text: dicts from the API hold text dates; convert with `date.fromisoformat`.
+- Because of how SQLite sorts text, ISO dates compare correctly as strings; keep it that way.
+- When several files change together (API, UI, `main_window.py`), the user must replace the whole set; list them.
+
+---
+
+## 14. Glossary
+
+**Belt / title**: a division's championship (one holder or vacant).
+**Bout**: one fight.
+**Card / event**: one Saturday's set of bouts at one venue.
+**Category**: MAIN, COMAIN, UNDERCARD, PRELIMINARY.
+**Division / weight class**: a weight range with its own belt and rankings.
+**Evented**: a bout placed on a saved card.
+**Facade**: `PrizefighterAPI`, the one API entry point for the UI.
+**Game date**: a valid in-game date (Mon/Fri/Sat of weeks 1-4).
+**Game month**: the real month of a week's Monday.
+**Meta**: the stage after pre-fight data is collected.
+**P4P**: pound-for-pound. 
+**Snapshot**: a stored copy of how things stood at a moment (ranking, career statistics row).
+**Stored class**: the weight class saved on a fighter (not recomputed from weight).
