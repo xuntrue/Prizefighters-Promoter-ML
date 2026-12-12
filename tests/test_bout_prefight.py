@@ -216,6 +216,26 @@ def test_database_constraints():
         w.close()
 
 
+def test_bouts_are_listed_in_card_order():
+    """The pre-fight list follows each card's running order (main event first), not the bout ids,
+    card by card (soonest first); bouts with saved results drop out."""
+    w = World()
+    try:
+        f = [veteran(w, name) for name in ("Ann", "Bo", "Cy", "Dee", "Ed", "Flo", "Gus", "Hal")]
+        week1, week2 = w.api.get_upcoming_bout_days(2)
+        b1 = w.api.schedule_bout(NewBout(w.welterweight, f[0], f[1], week1, 4))
+        b2 = w.api.schedule_bout(NewBout(w.welterweight, f[2], f[3], week1, 4))
+        b3 = w.api.schedule_bout(NewBout(w.welterweight, f[4], f[5], week1, 4))
+        later = w.api.schedule_bout(NewBout(w.welterweight, f[6], f[7], week2, 4))
+        w.api.save_card(week2, [(later, "MAIN")], 1)                        # saved first, but a week later
+        w.api.save_card(week1, [(b3, "MAIN"), (b1, "COMAIN"), (b2, "UNDERCARD")], 1)
+        listed = [(b["bout_id"], b["category"]) for b in w.api.get_prefight_bouts()]
+        say(f"listed: {listed}")
+        assert listed == [(b3, "MAIN"), (b1, "COMAIN"), (b2, "UNDERCARD"), (later, "MAIN")]
+    finally:
+        w.close()
+
+
 # --------------------------------------------------------------------------- #
 # Upgrading an existing database
 # --------------------------------------------------------------------------- #

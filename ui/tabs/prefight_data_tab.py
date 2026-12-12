@@ -67,6 +67,8 @@ SKILLS_SECTION = "Skills"
 ATTRIBUTES_SECTION = "Attributes"
 PROFILE_SECTION = "Profile"
 NO_TRAIT = "(none)"
+SAVE_HINT = "Save is available once none of the indicators is red."
+CARD_PLACES = {"MAIN": "Main", "COMAIN": "Co-main", "UNDERCARD": "Undercard", "PRELIMINARY": "Prelim"}
 RED_COLOUR, BLUE_COLOUR = "#d32f2f", "#1976d2"
 
 # Profile colours: record numbers (wins, losses, draws; KOs stay the default colour), debut, champion.
@@ -858,7 +860,7 @@ class PreFightDataTab(QWidget):
         button_row.addWidget(self.clear_button)
         button_row.addWidget(self.save_button)
         buttons.addLayout(button_row)
-        self.status_label = QLabel("Save is available once none of the indicators is red.")
+        self.status_label = QLabel(SAVE_HINT)
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label.setWordWrap(True)
         buttons.addWidget(self.status_label)
@@ -892,14 +894,16 @@ class PreFightDataTab(QWidget):
             f"before the bout.{note}"
         )
         keep = self.bout_combo.currentData()
-        evented = [b for b in self.api.get_pending_bouts() if b["status"] == "evented"]
+        evented = self.api.get_prefight_bouts()          # card by card, in each card's running order
         self._bouts = {b["bout_id"]: b for b in evented}
         self.bout_combo.blockSignals(True)
         self.bout_combo.clear()
         for b in evented:
             day = date.fromisoformat(b["bout_date"]).strftime("%d %b %Y")
+            place = CARD_PLACES.get(b["category"], b["category"].title())
             self.bout_combo.addItem(
-                f"{day}  -  {b['red_name']} vs {b['blue_name']}  ({b['weight_class']}, {b['scheduled_rounds']} rounds)",
+                f"{day}  -  {place}: {b['red_name']} vs {b['blue_name']}  "
+                f"({b['weight_class']}, {b['scheduled_rounds']} rounds)",
                 b["bout_id"],
             )
         self.bout_combo.setCurrentIndex(self.bout_combo.findData(keep) if keep is not None else -1)
@@ -929,6 +933,7 @@ class PreFightDataTab(QWidget):
     def _load_panels(self, bout: dict | None) -> None:
         """Show a bout: each fighter's name and every built section, loaded fresh from the database."""
         self._loaded_bout_id = bout["bout_id"] if bout else None
+        self.status_label.setText(SAVE_HINT)   # a message about another bout (or an earlier save) no longer applies
         if bout is None:
             self.red.set_fighter("No bout selected", active=False)
             self.blue.set_fighter("No bout selected", active=False)

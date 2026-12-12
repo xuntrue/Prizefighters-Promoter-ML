@@ -498,6 +498,7 @@ It returns `{changed, fighters: {fighter_id: {written: [sections], reused: [sect
 
 | Method | What it does |
 |---|---|
+| `get_prefight_bouts() -> list[dict]` | Bouts waiting for pre-fight data (`evented`), card by card (soonest first), each card in running order; keys as `get_card_for_date`'s bouts (with `category`). |
 | `save_bout_prefight(bout_id: int, sheets: dict[int, PrefightSheet]) -> dict` | Save a bout's pre-fight data for both fighters and link the bout to the rows used (above). |
 | `get_bout_prefight(bout_id: int) -> list[dict]` | One dict per fighter (red corner first): the link row's columns, `corner`, and the linked rows under `profile`, `attributes`, `skills`, `tendencies`, `career_statistics`. Empty if never saved. |
 

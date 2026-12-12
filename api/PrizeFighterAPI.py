@@ -483,6 +483,12 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return bout_prefight.save_bout_prefight(conn, bout_id, sheets, game_state.get_in_game_date(conn))
 
+    def get_prefight_bouts(self) -> list[dict]:
+        """Bouts waiting for pre-fight data (on a card, `evented`): card by card, soonest first, each card in
+        running order (main event first). Keys as in `get_card_for_date`'s bouts, including `category`."""
+        with self._connect() as conn:
+            return bout_prefight.prefight_bouts(conn)
+
     def get_bout_prefight(self, bout_id: int) -> list[dict]:
         """The pre-fight data a bout used, one dict per fighter (red corner first): the link row's columns plus
         the linked rows under `profile`, `attributes`, `skills`, `tendencies`, `career_statistics`."""

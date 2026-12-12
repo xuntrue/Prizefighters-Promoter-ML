@@ -69,6 +69,9 @@ def main() -> int:
 
 def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     """Drive the Tendencies section like a user would: slider, spin box, indicators, save, clear."""
+    import ui.tabs.prefight_data_tab as module
+    listed = [tab.bout_combo.itemText(i).split("  -  ")[1].split(":")[0] for i in range(tab.bout_combo.count())]
+    assert listed == ["Main", "Undercard", "Prelim"], listed           # the card's running order
     tab.bout_combo.setCurrentIndex(tab.bout_combo.findData(bout_id))
     red, blue = tab.red.tendency_rows, tab.blue.tendency_rows
     assert len(red) == 9 and all(row.value() == 50 for row in red.values())
@@ -92,6 +95,11 @@ def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     assert "Loaded from the record of" in tab.blue.tendency_note.text()
     print(f"OK: pre-fight Tendencies: slider/spin box stay in step; red -> green -> saved -> amber. "
           f"Status: {tab.status_label.text()}")
+    assert tab.status_label.text().startswith("Pre-fight data linked")
+    tab.next_button.click()                                        # another bout: the save message goes
+    assert tab.status_label.text() == module.SAVE_HINT
+    tab.previous_button.click()
+    print("OK: pre-fight: bouts in card order; changing bout clears the last save message.")
 
     red["speed_power"].slider.setValue(10)
     assert tab.red_indicators["Tendencies"].state == "green"

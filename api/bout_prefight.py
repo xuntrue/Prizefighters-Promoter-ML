@@ -23,7 +23,7 @@ from datetime import date
 
 import sqlite3
 
-from . import attributes, career_statistics, profiles, skills, tendencies
+from . import attributes, cards, career_statistics, profiles, skills, tendencies
 from .attributes import Attributes
 from .career_statistics import CareerStatistics
 from .skills import Skills
@@ -159,4 +159,18 @@ def get_bout_prefight(conn: sqlite3.Connection, bout_id: int) -> list[dict]:
             row = conn.execute(f"SELECT * FROM {table} WHERE {column} = ?", (link[column],)).fetchone()
             entry[name] = dict(row) if row else None
         result.append(entry)
+    return result
+
+
+def prefight_bouts(conn: sqlite3.Connection) -> list[dict]:
+    """The bouts waiting for pre-fight data (status `evented`), card by card (soonest first) and in each
+    card's running order (main event first). Same keys as `get_card_for_date`'s bouts (incl. `category`)."""
+    dates = conn.execute(
+        "SELECT DISTINCT c.card_date FROM cards c JOIN card_bouts cb ON cb.card_id = c.card_id "
+        "JOIN bouts b ON b.bout_id = cb.bout_id WHERE b.status = 'evented' ORDER BY c.card_date"
+    ).fetchall()
+    result: list[dict] = []
+    for (card_date,) in dates:
+        card = cards.get_card_for_date(conn, date.fromisoformat(card_date))
+        result += [b for b in card["bouts"] if b["status"] == "evented"]
     return result
