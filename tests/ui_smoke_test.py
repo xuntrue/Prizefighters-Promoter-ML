@@ -61,6 +61,7 @@ def main() -> int:
         check_prefight_skills(dict(window.tabs._tabs)["Pre-fight Data"], api, under)   # fighters with nothing saved yet
         check_prefight_attributes(dict(window.tabs._tabs)["Pre-fight Data"], api, prelim)
         check_results(dict(window.tabs._tabs)["Results"], api, saturday, (main_bout, under, prelim))
+        check_date_corner(window, api)
         return 0
     finally:
         world.close()
@@ -97,6 +98,31 @@ def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     tab.clear_button.click()                                       # Clear puts the loaded record back
     assert red["speed_power"].value() == 50 and tab.red_indicators["Tendencies"].state == "amber"
     print("OK: pre-fight Tendencies: Clear goes back to the loaded record (amber).")
+
+
+def check_date_corner(window, api) -> None:
+    """The top-right date and Next day button: advance when nothing is due; otherwise list it and offer the tab."""
+    from datetime import date
+    from PySide6.QtWidgets import QMessageBox
+    window.refresh_date()                                   # Saturday, every result recorded: free
+    assert window.next_day_button.text() == "Next day >" and window.date_label.text() == "Sat 12 Dec 2026"
+    window.advance_date()
+    window.advance_date()
+    assert window.date_label.text() == "Fri 18 Dec 2026"   # Monday 14 -> Friday 18 (December already ranked)
+    division = api.get_weight_class_for(147)["weight_class_id"]
+    a, b = (f["fighter_id"] for f in api.get_eligible_fighters(division)[:2])
+    bout = api.schedule_bout(NewBout(division, a, b, date(2026, 12, 19), 4))
+    api.save_card(date(2026, 12, 19), [(bout, "MAIN")], 1)
+    window.refresh_date()
+    assert window.next_day_button.text() == "Next day (1 to do)" and "pre-fight data" in window.next_day_button.toolTip()
+    QMessageBox.auto_confirm = True
+    window.advance_date()                                   # refused: the pop-up offers the tab
+    assert api.get_in_game_date() == date(2026, 12, 18)
+    assert window.tabs.tabText(window.tabs.currentIndex()) == "Pre-fight Data"
+    api.set_in_game_date(date(2026, 12, 19))                # Settings may still jump (unchecked)...
+    window.settings_tab.on_date_changed()                   # ...and tells the corner
+    assert window.date_label.text() == "Sat 19 Dec 2026" and "result" in window.next_day_button.toolTip()
+    print("OK: date corner: advances when free; when not, lists what's left and opens its tab; follows Settings.")
 
 
 def check_results(tab, api, saturday, bouts) -> None:

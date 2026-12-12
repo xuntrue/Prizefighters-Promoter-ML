@@ -86,7 +86,7 @@ The facade holds no state except the data folder's paths. Every method opens its
 - In Python the API accepts and returns `datetime.date` objects (for example `get_in_game_date()`, `get_upcoming_bout_days()`, the `bout_date` argument of `get_scheduled_bouts_for_date()`).
 - In the database every date is an ISO 8601 text `YYYY-MM-DD`, which sorts correctly as text. **Rows returned as dicts contain these ISO strings** (`bout_date`, `birthdate`, `recorded_in_game_date`, ...). Convert with `date.fromisoformat(...)` when you need a date.
 - Records carry two stamps: an **in-game** date (the simulation's own calendar) and a **real** date (when the row was added). Fields are named `*_in_game_date` and `*_real_date`.
-- **"Today" is the current in-game date**, stored in the single-row `game_state` table. Methods that depend on it (signing, scheduling, retiring, rankings, contracts, ...) read it inside their own transaction. The only way to change it is `set_in_game_date` (the Settings tab, behind a confirmation pop-up) or `advance_in_game_date`.
+- **"Today" is the current in-game date**, stored in the single-row `game_state` table. Methods that depend on it (signing, scheduling, retiring, rankings, contracts, ...) read it inside their own transaction. It changes through `set_in_game_date` (the Settings tab, behind a confirmation pop-up; any valid date, no checks) or `advance_in_game_date` (the Next day button; one step, only when today's work is done).
 - In-game dates are restricted to the game's calendar (section 4). Older data entered before that rule existed can contain dates that are not valid game dates; the API tolerates reading them but will not write new ones.
 
 ### Transactions
@@ -204,13 +204,19 @@ Each area below gives the rules the API enforces, followed by the facade methods
 
 - Stored in the single-row `game_state` table (`id` is always 1). A brand-new database starts on the first valid game date on or after today's real date, as a placeholder until the user sets the real one.
 - `set_in_game_date` rejects dates that are not valid game dates and names the nearest valid one. Changing it can leave gaps in the recorded data, so the Settings tab asks for confirmation and warns extra loudly when going backwards.
-- `advance_in_game_date` refuses if the stored date is not valid (for example data entered before the calendar rules existed).
+- `advance_in_game_date` moves one step and refuses (a `ValueError` listing everything) while something is due today (`api/advance.py`):
+  - **rankings**: on a Monday or Friday of a game month whose rankings aren't recorded, each division with at least one rankable fighter, and the P4P list if anyone is active;
+  - **pre-fight data**: on the Friday before a card, every bout on it needs a `bout_prefight` row for both fighters;
+  - **results**: on the Saturday of a card, every bout on it needs a result;
+  - and the stored date must be a valid game date (old data: fix it in Settings).
+- `get_advance_status()` returns `{today, today_label, next_date, next_label, blockers}`, each blocker `{tab, message}`, for the window's corner.
 
 | Method | What it does |
 |---|---|
 | `get_in_game_date() -> date` | The current in-game date (a real `date`). |
 | `set_in_game_date(new_date: date) -> None` | Set the current in-game date. Only valid in-game dates are accepted (Monday/Friday/Saturday of weeks 1-4). |
-| `advance_in_game_date() -> date` | Move to the next in-game date (Mon -> Fri -> Sat -> next Monday, skipping 5th-Monday weeks) and return it. No UI uses this yet. |
+| `get_advance_status() -> dict` | Today, the next game date (with labels) and what blocks moving on (`blockers`: list of `{tab, message}`). |
+| `advance_in_game_date() -> date` | Move to the next in-game date (Mon -> Fri -> Sat -> next Monday, skipping 5th-Monday weeks) and return it; refuses while rankings, pre-fight data or results are due (above). |
 
 ### 5.4 Fighters and their professional records
 
@@ -695,6 +701,7 @@ All in `data/` (the folder is the `data_dir` argument of `PrizefighterAPI`).
 | `career_statistics.py` | `CareerStatistics`, snapshots, the pre-fight baseline, indicator rules and save. |
 | `tendencies.py` | `Tendencies`, `TENDENCY_PAIRS`, snapshots, the pre-fight baseline, indicator rules and save. |
 | `attributes.py` | `Attributes`, the two label lists, the half-step rule, snapshots, the pre-fight baseline, indicator rules and save. |
+| `advance.py` | What must be done before leaving today (rankings, pre-fight data, results), and the checked one-step advance. |
 | `results.py` | `BoutResult` and its parts, every result rule, the card verdict, stoppage times, saving (records, `completed`) and reading results. |
 | `bout_prefight.py` | `PrefightSheet`, saving a bout's pre-fight data for both fighters (write green, reuse amber) and linking the bout to the rows used. |
 | `profiles.py` | `FighterProfile`, `format_age`, reading the tale of the tape, the latest-ranking rule, saving per bout. |
@@ -734,10 +741,11 @@ api = PrizefighterAPI(root)
 - `tests/test_tendencies.py`: 12 cases for tendencies: the red/amber/green rules, the one-year window (including exactly one year), saving and refusing, atomic saves with career statistics, validation, the database CHECK, and upgrading from version 11 and from version 1. `python tests/test_tendencies.py` (add `--quiet`, or `-k name`).
 - `tests/test_skills.py`: 10 cases for skills: XP bar lengths and limits, trait rules, the indicator, round-tripping traits, the one-year window, refused and atomic saves, the database CHECKs, and upgrading from version 12 and from version 1. `python tests/test_skills.py`.
 - `tests/test_attributes.py`: 8 cases for attributes: the field lists, the half-step rule, the indicator, saving and history, the one-year window, refused and atomic saves, the database CHECK, and upgrading from version 13 and from version 1.
+- `tests/test_advance.py`: 6 cases for the Next day rules: a free week, rankings due, pre-fight data on the Friday, results on the Saturday, the skipped fifth-Monday week into a new month, an invalid stored date (and Settings staying unchecked).
 - `tests/test_results.py`: 14 cases for results: the card verdict (UD/SD/MD/draws), stoppage times, each recording mode, KO in round 3 and round 1, every validation rule, fight night only, records and retiring after a result, the database constraints, and upgrading from version 16 and from version 1.
 - `tests/test_bout_prefight.py`: 9 cases for linking: the first save, reuse across two bouts (bout 2 points at bout 1's unchanged rows), saving a bout again, one red section refusing everything, refusals, a cancelled bout, the database constraints, and upgrading from version 15 (with the back-fill) and from version 1.
 - `tests/test_profiles.py`: 11 cases for the profile (including debut career statistics): record, weight, reach, age in months, rank and champion from the latest ranking (including a change of champion), red cases, saving and the amber state, atomic saves, a cancelled bout, the database CHECKs, and upgrading from version 14 and from version 1.
-- `tests/ui_smoke_test.py` plus `tests/fake_qt/`: builds every tab against a throwaway tracker using a small stand-in for PySide6 (signals fire; labels, spin boxes, combo boxes, tables and message boxes behave like Qt; nothing is drawn). Run with `PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py` (PowerShell: `$env:PYTHONPATH="tests/fake_qt"; python tests/ui_smoke_test.py`). It then drives the pre-fight Tendencies section (slider and spin box stay in step, indicators, save, clear) the Results tab (closed before fight night; SPECTATE grids following the result and keeping typed values; landed > thrown refused; TOTAL cards that disagree with a draw refused; SIMULATED; Clear asking first), the Profile section (champion, rank, debut, record colours), the Skills section (debut fighters, XP ranges, the level-10 and trait-level-5 locks, trait groups in order, save) and the Attributes section (0.5 start, snapping to halves, colour bands, save, clear). The bars are painted by hand, which the fake Qt cannot run. It catches wiring mistakes and wrong keys; only the real app shows how a window looks.
+- `tests/ui_smoke_test.py` plus `tests/fake_qt/`: builds every tab against a throwaway tracker using a small stand-in for PySide6 (signals fire; labels, spin boxes, combo boxes, tables and message boxes behave like Qt; nothing is drawn). Run with `PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py` (PowerShell: `$env:PYTHONPATH="tests/fake_qt"; python tests/ui_smoke_test.py`). It then drives the pre-fight Tendencies section (slider and spin box stay in step, indicators, save, clear) the window's date corner (advance, blockers, opening the tab, following Settings), the Results tab (closed before fight night; SPECTATE grids following the result and keeping typed values; landed > thrown refused; TOTAL cards that disagree with a draw refused; SIMULATED; Clear asking first), the Profile section (champion, rank, debut, record colours), the Skills section (debut fighters, XP ranges, the level-10 and trait-level-5 locks, trait groups in order, save) and the Attributes section (0.5 start, snapping to halves, colour bands, save, clear). The bars are painted by hand, which the fake Qt cannot run. It catches wiring mistakes and wrong keys; only the real app shows how a window looks.
 
 **Habits that have worked well:**
 

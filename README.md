@@ -40,7 +40,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 | Signing fighters, editing, retiring, vacating belts | Done |
 | Weight classes (user-defined), belts, championships rules | Done (belts change only by vacating/retiring; crowning needs results, see below) |
 | Gyms and fighter-gym contracts (sign in Gyms tab, terminate in Edit Fighters) | Done |
-| In-game calendar (Mon/Fri/Sat only, 28-day months) and in-game date setting | Done |
+| In-game calendar (Mon/Fri/Sat only, 28-day months) and in-game date setting | Done: **Next day** button top right (checked), any date in Settings (unchecked) |
 | Scheduling bouts, assembling cards (order, headline, slogan, venue choice) | Done |
 | Arenas from `arenas.csv`; venue selection algorithm | Done (21 hand-checked tests) |
 | Career statistics (append-only history) | Done; refreshed on the pre-fight tab |
@@ -72,6 +72,7 @@ python tests/test_attributes.py                # 8 attributes cases: half steps,
 python tests/test_profiles.py                  # 11 profile cases: what is read, latest ranking, saving per bout, upgrades
 python tests/test_bout_prefight.py             # 9 cases: linking a bout to the rows used, reuse, re-saving, back-fill
 python tests/test_results.py                   # 14 cases: card verdicts, the three modes, every rule, records, upgrades
+python tests/test_advance.py                   # 6 cases: what blocks the Next day button
 PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refreshes every tab with a fake Qt
 # Windows PowerShell:  $env:PYTHONPATH = "tests/fake_qt"; python tests/ui_smoke_test.py
 ```
@@ -92,17 +93,18 @@ Prizefighters-Promoter-ML/
 │   ├── game_calendar.py     pure calendar rules
 │   ├── game_state.py        the current in-game date
 │   ├── countries.py, arenas.py        CSV loading and syncing
-│   ├── weight_classes.py, fighters.py, records.py, career_statistics.py, tendencies.py, skills.py, attributes.py, profiles.py, bout_prefight.py, results.py
+│   ├── weight_classes.py, fighters.py, records.py, career_statistics.py, tendencies.py, skills.py, attributes.py, profiles.py, bout_prefight.py, results.py, advance.py
 │   ├── champions.py, bouts.py, cards.py
 │   ├── rankings.py, p4p_rankings.py
 │   └── gyms.py, contracts.py
 ├── ui/
-│   ├── main_window.py       QMainWindow with a QTabWidget (1320x780); calls tab.refresh() when a tab is shown
+│   ├── main_window.py       QMainWindow with a QTabWidget (1320x780); calls tab.refresh() when a tab is shown;
+│   │                        the in-game date and the Next day button in the tab bar's top-right corner
 │   ├── dialogs.py           TypeToConfirmDialog (type the name to confirm), confirm_warning (Confirm/Cancel)
 │   ├── widgets.py           make_table, record_text, GameDatePicker (year/month/week/day -> valid game date)
 │   └── tabs/                add_fighters_tab, edit_fighters_tab, gyms_tab, schedule_bouts_tab, cards_tab,
 │                            prefight_data_tab, results_tab, rankings_tab, p4p_rankings_tab, settings_tab
-├── tests/                   helpers.py, test_arena_selector.py, test_tendencies.py, test_skills.py, test_attributes.py, test_profiles.py, test_bout_prefight.py, test_results.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
+├── tests/                   helpers.py, test_arena_selector.py, test_tendencies.py, test_skills.py, test_attributes.py, test_profiles.py, test_bout_prefight.py, test_results.py, test_advance.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
 └── data/                    the user's files (not produced by the assistant)
 ```
 
@@ -168,6 +170,13 @@ Career statistics, tendencies, skills and attributes belong to the **fighter** a
 - **Aftermath:** per fighter: prize money 0-1000, fans and XP gained (>= 0), change of the five whole-bout tendencies (any whole number, default 0).
 - **Saving** updates both professional records (win + KO win for KO/TKO, loss, or a draw each) and completes the bout, in one transaction.
 
+### Moving through the calendar
+The **Next day** button (top right of the window) moves one game date (Mon -> Fri -> Sat -> next Monday) only when today's work is done:
+- **Rankings:** on a Monday or Friday of a game month whose rankings aren't recorded, every division with at least one rankable fighter, and the P4P list, must be recorded (in practice: on week 1's Monday);
+- **Pre-fight data:** on the Friday before a card, every bout on it needs its pre-fight data saved;
+- **Results:** on the Saturday of a card, every bout on it needs a result.
+Otherwise the button shows "Next day (n to do)" (the tooltip lists them) and clicking it lists them and offers to open the first one's tab. Settings can still set any date (time skips) without checks.
+
 ### Rankings
 Per division, once per game month: the top 10 fighters (best first), restricted to active fighters whose **current weight is within the division's limits**. A snapshot freezes each fighter's record, the belts they held (a lower-division champion can appear in a higher division and keep his belt) and the division's champion. History survives a division being deleted. The workflow is "copy last month's list, edit, record". The **P4P** ranking is the same idea for the whole promotion: top 15, any active fighter, and each entry stores the division the fighter was in at the time.
 
@@ -199,6 +208,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 - **Results.** Top: event picker (cards, newest first, "(today)" and how many bouts are left to record) and bout picker (running order, "[recorded]" once done) with Previous/Next; a banner says whether today is the event. Then three mode buttons, **SPECTATE / TOTAL / SIMULATED** (enabled only on the event day for a bout without a result; switching mode asks first). Pages: **Result** (result, method, round, stoppage time with an input mask, TKO reason, and a note on which rounds the grids cover), **Scorecards** (rounds across, judges down as `Judge n Red-last` / `Judge n Blue-last`, row totals, a live verdict that turns red when the cards don't match a decision), **Punch statistics** (a sub-tab per fighter, rounds across, `landed` then `thrown` rows per field, `Knocked down` last, row totals, a warning for landed > thrown), **Aftermath** (two columns). Grids are created row by row so TAB goes left to right, top to bottom, and are rebuilt when the rounds change, keeping typed numbers. TOTAL shows one column; SIMULATED disables the three detail pages. **Save result** validates everything (all problems in one pop-up), asks for confirmation, saves, then moves to the next bout to record. **Clear** asks first.
 - **Rankings.** Choose a division (shown with its weight range and "(recorded)" when done), start from last month's list (retired or out-of-range fighters dropped and named), Move up/down/Remove, add from a searchable picker limited to eligible fighters, **Record rankings**. The right side browses history (filter by division, including deleted divisions) and can delete a snapshot to redo that month.
 - **P4P Rankings.** The same for the top 15 across all divisions, with a Division column that is saved with each entry.
+- **Window corner.** The in-game date (tooltip: week and game day) and **Next day** ("Next day (n to do)" while something blocks it). Re-checked when a tab is shown, after advancing, and when Settings changes the date (`SettingsTab.on_date_changed`); after work on the same tab, clicking the button re-checks.
 - **Settings.** In-game date via year/month/week/weekday pickers (only valid game dates) with a Confirm pop-up that warns about data gaps (and louder when going backwards). Weight classes: table of name, minimum, maximum; add/save/delete; deleting needs the class name typed and names the champion who will lose the belt.
 
 ---
@@ -270,7 +280,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 ## 13. Gotchas
 
 - The 104 existing fighters: their in-game dates may not be valid game dates, and they have no career statistics rows. The saved in-game date itself may be invalid; Settings flags it and offers the next valid one.
-- `advance_in_game_date`, `set_champion`, `reinstate_fighter` and `create_record`/`delete_record` exist in the API but have no UI.
+- `set_champion`, `reinstate_fighter` and `create_record`/`delete_record` exist in the API but have no UI. `advance_in_game_date` is the Next day button and refuses while something is due; `set_in_game_date` (Settings) never checks.
 - SQLite: foreign keys are only enforced because each connection runs `PRAGMA foreign_keys = ON`; `ALTER TABLE` cannot add a table-level CHECK (rebuild the table, as migration 6 does); `INTEGER PRIMARY KEY` ids can be reused after deleting the highest row (hence the explicit weight-class id allocation).
 - Python `date` vs ISO text: dicts from the API hold text dates; convert with `date.fromisoformat`.
 - Because of how SQLite sorts text, ISO dates compare correctly as strings; keep it that way.

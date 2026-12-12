@@ -4,7 +4,7 @@ from pathlib import Path
 
 import logging
 
-from . import arenas, attributes, bout_prefight, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, profiles, rankings, records, results, skills, tendencies, weight_classes
+from . import advance, arenas, attributes, bout_prefight, bouts, cards, career_statistics, champions, contracts, countries, database, fighters, game_calendar, game_state, gyms, p4p_rankings, profiles, rankings, records, results, skills, tendencies, weight_classes
 from .fighters import (
     MAX_REACH_IN,
     MAX_WEIGHT_LBS,
@@ -195,10 +195,29 @@ class PrizefighterAPI:
         with self._connect() as conn:
             game_state.set_in_game_date(conn, new_date)
 
-    def advance_in_game_date(self) -> date:
-        """Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it."""
+    def get_advance_status(self) -> dict:
+        """For the main window's "next day" button: `{today, today_label, next_date, next_label, blockers}`;
+        `blockers` is a list of `{tab, message}`, empty when the date can be advanced."""
         with self._connect() as conn:
-            return game_state.advance_in_game_date(conn)
+            today = game_state.get_in_game_date(conn)
+            blockers = advance.advance_blockers(conn, today)
+        valid = game_calendar.is_valid_game_date(today)
+        next_date = game_calendar.next_game_date(today) if valid else None
+        return {
+            "today": today,
+            "today_label": game_calendar.describe_game_date(today) if valid else f"{today.isoformat()} (not a valid game date)",
+            "next_date": next_date,
+            "next_label": game_calendar.describe_game_date(next_date) if next_date else "",
+            "blockers": blockers,
+        }
+
+    def advance_in_game_date(self) -> date:
+        """Move to the next in-game date (Mon -> Fri -> Sat -> next Monday) and return it, but only when
+        today's work is done: this month's rankings (on a recording day), the pre-fight data of tomorrow's
+        card (Friday) and the results of today's card (Saturday). Raises ValueError listing what is left.
+        (`set_in_game_date` is the unchecked way, for time skips in Settings.)"""
+        with self._connect() as conn:
+            return advance.advance(conn, game_state.get_in_game_date(conn))
 
     # --- fighters ----------------------------------------------------------
     def sign_fighter(self, fighter: NewFighter) -> int:

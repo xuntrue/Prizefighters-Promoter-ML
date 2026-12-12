@@ -155,6 +155,9 @@ class SettingsTab(QWidget):
                 self.api.set_in_game_date(new_date)
             except ValueError as exc:
                 QMessageBox.warning(self, "Cannot change in-game date", str(exc))
+            on_date_changed = getattr(self, "on_date_changed", None)   # set by the main window (its date corner)
+            if callable(on_date_changed):
+                on_date_changed()
         self._load_date()  # on cancel this also resets the picker to the saved date
 
     # ------------------------------------------------------------------ #

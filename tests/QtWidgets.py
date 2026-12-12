@@ -73,7 +73,9 @@ class QCheckBox(_Permissive):
         if c != self._c: self._c = c; self.toggled.emit(c)
     def isChecked(self): return self._c
 class QPushButton(_Permissive):
-    def __init__(self, *a): super().__init__(); self.clicked = _Signal(self)
+    def __init__(self, text="", *a): super().__init__(); self.clicked = _Signal(self); self._text = text if isinstance(text, str) else ""
+    def setText(self, t): self._text = t
+    def text(self): return self._text
     def click(self):
         if self._enabled: self.clicked.emit(False)
 class QComboBox(_Permissive):
@@ -153,9 +155,13 @@ class QInputDialog:
     @staticmethod
     def getItem(parent, title, label, items, current, editable): return (QInputDialog.next_choice or items[0], True)
 class QTabWidget(_Permissive):
-    def __init__(self, *a): super().__init__(); self._tabs = []
+    def __init__(self, *a): super().__init__(); self._tabs = []; self._i = 0
     def addTab(self, widget, name): self._tabs.append((name, widget))
     def widget(self, i): return self._tabs[i][1]
+    def count(self): return len(self._tabs)
+    def tabText(self, i): return self._tabs[i][0]
+    def currentIndex(self): return self._i
+    def setCurrentIndex(self, i): self._i = i
 class QScrollArea(_Permissive):
     def setWidget(self, w): self._w = w
     def widget(self): return self.__dict__.get("_w")
