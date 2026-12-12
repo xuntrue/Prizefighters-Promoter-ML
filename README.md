@@ -100,6 +100,7 @@ Prizefighters-Promoter-ML/
 ├── ui/
 │   ├── main_window.py       QMainWindow with a QTabWidget (1320x780); calls tab.refresh() when a tab is shown;
 │   │                        the in-game date and the Next day button in the tab bar's top-right corner
+│   │                        every tab sits in a QScrollArea (window.pages: name -> tab) so small screens scroll
 │   ├── dialogs.py           TypeToConfirmDialog (type the name to confirm), confirm_warning (Confirm/Cancel)
 │   ├── widgets.py           make_table, record_text, GameDatePicker (year/month/week/day -> valid game date)
 │   └── tabs/                add_fighters_tab, edit_fighters_tab, gyms_tab, schedule_bouts_tab, cards_tab,
@@ -282,6 +283,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 - The 104 existing fighters: their in-game dates may not be valid game dates, and they have no career statistics rows. The saved in-game date itself may be invalid; Settings flags it and offers the next valid one.
 - `set_champion`, `reinstate_fighter` and `create_record`/`delete_record` exist in the API but have no UI. `advance_in_game_date` is the Next day button and refuses while something is due; `set_in_game_date` (Settings) never checks.
 - SQLite: foreign keys are only enforced because each connection runs `PRAGMA foreign_keys = ON`; `ALTER TABLE` cannot add a table-level CHECK (rebuild the table, as migration 6 does); `INTEGER PRIMARY KEY` ids can be reused after deleting the highest row (hence the explicit weight-class id allocation).
+- **Screen size:** the user's display is 1920x1080 at 150% Windows scaling, i.e. about **1280x720** for Qt (less the taskbar). Every tab sits in a scroll area and the window opens at 1320x780 only if it fits, so a tall or wide tab can't force the window past the screen (Qt's "Unable to set geometry" warning). Pre-fight sections scroll on their own so the indicators and Save stay in view. Check new screens at 1280x672.
 - Python `date` vs ISO text: dicts from the API hold text dates; convert with `date.fromisoformat`.
 - Because of how SQLite sorts text, ISO dates compare correctly as strings; keep it that way.
 - When several files change together (API, UI, `main_window.py`), the user must replace the whole set; list them.

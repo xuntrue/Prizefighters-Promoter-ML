@@ -165,7 +165,8 @@ class QTabWidget(_Permissive):
 class QScrollArea(_Permissive):
     def setWidget(self, w): self._w = w
     def widget(self): return self.__dict__.get("_w")
-class QMainWindow(_Permissive): pass
+class QMainWindow(_Permissive):
+    def screen(self): return None           # no display: the window keeps its preferred size
 class QGroupBox(_Permissive):
     def __init__(self, *a): super().__init__()
 for _name in ("QVBoxLayout", "QHBoxLayout", "QGridLayout", "QFormLayout", "QFrame", "QCompleter"):

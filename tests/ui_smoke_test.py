@@ -51,16 +51,16 @@ def main() -> int:
 
         window = MainWindow(api)
         names = []
-        for name, tab in window.tabs._tabs:
+        for name, tab in window.pages.items():
             if hasattr(tab, "refresh"):
                 tab.refresh()
             names.append(name)
         print(f"OK: built and refreshed {len(names)} tabs: {', '.join(names)}")
-        check_prefight_tendencies(dict(window.tabs._tabs)["Pre-fight Data"], api, main_bout)
-        check_prefight_profile(dict(window.tabs._tabs)["Pre-fight Data"], api, main_bout)
-        check_prefight_skills(dict(window.tabs._tabs)["Pre-fight Data"], api, under)   # fighters with nothing saved yet
-        check_prefight_attributes(dict(window.tabs._tabs)["Pre-fight Data"], api, prelim)
-        check_results(dict(window.tabs._tabs)["Results"], api, saturday, (main_bout, under, prelim))
+        check_prefight_tendencies(window.pages["Pre-fight Data"], api, main_bout)
+        check_prefight_profile(window.pages["Pre-fight Data"], api, main_bout)
+        check_prefight_skills(window.pages["Pre-fight Data"], api, under)   # fighters with nothing saved yet
+        check_prefight_attributes(window.pages["Pre-fight Data"], api, prelim)
+        check_results(window.pages["Results"], api, saturday, (main_bout, under, prelim))
         check_date_corner(window, api)
         return 0
     finally:

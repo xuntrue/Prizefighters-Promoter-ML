@@ -1,7 +1,17 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QTabWidget, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QTabWidget,
+    QWidget,
+)
 
 from api.PrizeFighterAPI import PrizefighterAPI
 from ui.dialogs import confirm_warning
@@ -17,30 +27,61 @@ from ui.tabs.schedule_bouts_tab import ScheduleBoutsTab
 from ui.tabs.settings_tab import SettingsTab
 
 
+PREFERRED_SIZE = (1320, 780)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, api: PrizefighterAPI) -> None:
         super().__init__()
         self.api = api
         self.setWindowTitle("Prizefighters 2 - Promoter Tracker")
-        self.resize(1320, 780)
 
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
-        self.tabs.addTab(AddFightersTab(api), "Add Fighters")
-        self.tabs.addTab(EditFightersTab(api), "Edit Fighters")
-        self.tabs.addTab(GymsTab(api), "Gyms")
-        self.tabs.addTab(ScheduleBoutsTab(api), "Schedule Bouts")
-        self.tabs.addTab(CardsTab(api), "Cards")
-        self.tabs.addTab(PreFightDataTab(api), "Pre-fight Data")
-        self.tabs.addTab(ResultsTab(api), "Results")
-        self.tabs.addTab(RankingsTab(api), "Rankings")
-        self.tabs.addTab(P4PRankingsTab(api), "P4P Rankings")
+        self.pages: dict[str, QWidget] = {}      # tab name -> the tab itself (each sits in a scroll area)
         self.settings_tab = SettingsTab(api)
         self.settings_tab.on_date_changed = self.refresh_date   # keep the corner in step with Settings
-        self.tabs.addTab(self.settings_tab, "Settings")
+        for page, name in (
+            (AddFightersTab(api), "Add Fighters"),
+            (EditFightersTab(api), "Edit Fighters"),
+            (GymsTab(api), "Gyms"),
+            (ScheduleBoutsTab(api), "Schedule Bouts"),
+            (CardsTab(api), "Cards"),
+            (PreFightDataTab(api), "Pre-fight Data"),
+            (ResultsTab(api), "Results"),
+            (RankingsTab(api), "Rankings"),
+            (P4PRankingsTab(api), "P4P Rankings"),
+            (self.settings_tab, "Settings"),
+        ):
+            self.tabs.addTab(self._scrollable(page), name)
+            self.pages[name] = page
+        self._fit_to_screen()
         self.tabs.setCornerWidget(self._build_date_corner(), Qt.Corner.TopRightCorner)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.refresh_date()
+
+    # ------------------------------------------------------------------ #
+    # Fitting small or scaled screens
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _scrollable(page: QWidget) -> QScrollArea:
+        """Each tab sits in a scroll area, so the window is never forced to be larger than the screen:
+        the biggest tabs (Pre-fight Data, Results) get scroll bars instead on a small or scaled display."""
+        area = QScrollArea()
+        area.setWidgetResizable(True)            # the tab still grows with the window
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidget(page)
+        return area
+
+    def _fit_to_screen(self) -> None:
+        """Open at the preferred size, or the screen's free area if that is smaller (e.g. 150% scaling)."""
+        width, height = PREFERRED_SIZE
+        screen = self.screen()
+        if screen is not None:
+            free = screen.availableGeometry()
+            frame = 60                           # room for the title bar and borders
+            width, height = min(width, free.width() - 20), min(height, free.height() - frame)
+        self.resize(width, height)
 
     # ------------------------------------------------------------------ #
     # The in-game date, top right: shown on every tab, advanced one step at a time
@@ -101,7 +142,8 @@ class MainWindow(QMainWindow):
 
     def _on_tab_changed(self, index: int) -> None:
         """ Let a tab reload shared state (e.g. the in-game date) when it is shown """
-        refresh = getattr(self.tabs.widget(index), "refresh", None)
+        page = self.pages.get(self.tabs.tabText(index)) if index >= 0 else None
+        refresh = getattr(page, "refresh", None)
         if callable(refresh):
             refresh()
         self.refresh_date()                  # work done on that tab may have cleared a blocker

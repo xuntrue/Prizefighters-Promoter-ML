@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
+    QFrame,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -564,7 +566,11 @@ class CornerPanel(QGroupBox):
         for name in SECTIONS:
             page = self._build_page(name)
             self.pages[name] = page
-            self.sections.addTab(page, name)
+            scroll = QScrollArea()               # a section scrolls on a small screen, so the panel can shrink
+            scroll.setWidgetResizable(True)      # and the indicators and Save stay in view
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidget(page)
+            self.sections.addTab(scroll, name)
         layout.addWidget(self.sections, 1)
 
     # ---- layout ----------------------------------------------------------
