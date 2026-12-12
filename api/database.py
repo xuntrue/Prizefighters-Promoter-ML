@@ -38,7 +38,8 @@ DB_FILENAME = "prizefighters.db"
 #  15: + prefight_profiles
 #  16: + bout_prefight (which pre-fight rows each bout used; back-filled from saved profiles)
 #  17: + bout_results, bout_scorecards, bout_punch_stats, bout_aftermath
-SCHEMA_VERSION = 17
+#  18: + bout_results.draw_type (a draw is a unanimous, split or majority decision)
+SCHEMA_VERSION = 18
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -327,6 +328,25 @@ _RESULT_INDEXES = (
 _RESULT_TABLES = (_BOUT_RESULTS_SQL, _BOUT_SCORECARDS_SQL, _BOUT_PUNCH_STATS_SQL, _BOUT_AFTERMATH_SQL)
 _RESULTS_SQL = ";\n".join((*_RESULT_TABLES, *_RESULT_INDEXES))
 
+# Version 18: draws are decisions too. Added with ALTER TABLE in BOTH a new database and the upgrade, so the
+# stored table text is identical either way. NULL for wins, and for a draw saved before version 18 whose
+# kind can't be worked out (a simulated draw has no scorecards).
+_DRAW_TYPE_SQL = (
+    "ALTER TABLE bout_results ADD COLUMN draw_type TEXT "
+    "CHECK (draw_type IS NULL OR (method = 'DRAW' AND draw_type IN ('UD', 'SD', 'MD')))"
+)
+# Migration only: work out the kind of each earlier draw from its judges' totals (one card per judge):
+# all three even = UD, one card each way + one even = SD, two even + one card = MD.
+_DRAW_TYPE_BACKFILL_SQL = """
+UPDATE bout_results SET draw_type = (
+    SELECT CASE SUM(CASE WHEN t.red = t.blue THEN 1 ELSE 0 END) WHEN 3 THEN 'UD' WHEN 2 THEN 'MD' WHEN 1 THEN 'SD' END
+    FROM (SELECT judge, SUM(red_score) AS red, SUM(blue_score) AS blue
+          FROM bout_scorecards s WHERE s.bout_id = bout_results.bout_id GROUP BY judge) t
+    HAVING COUNT(*) = 3
+)
+WHERE method = 'DRAW'
+"""
+
 # Monthly top-10 snapshots. weight_class_id is deliberately NOT a foreign key (and the name is
 # copied): history must survive the division being deleted. add_weight_class never reuses an id
 # that appears in any ranking table, so a deleted division's history can't be mistaken for a new one.
@@ -598,6 +618,8 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_RESULTS_SQL};
 
+{_DRAW_TYPE_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -728,6 +750,9 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         # No backfill: results start with this version (no bout has been completed before).
         for statement in (*_RESULT_TABLES, *_RESULT_INDEXES):
             conn.execute(statement)
+    if version < 18:
+        conn.execute(_DRAW_TYPE_SQL)
+        conn.execute(_DRAW_TYPE_BACKFILL_SQL)    # earlier draws: their kind from the cards, if they have cards
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

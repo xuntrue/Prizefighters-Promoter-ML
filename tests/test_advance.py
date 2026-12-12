@@ -126,7 +126,7 @@ def test_saturday_of_a_card_needs_every_result():
         w.api.record_bout_result(b1, BoutResult("SIMULATED", ids[0], "KO", end_round=2))
         found = blockers(w)
         assert [x["tab"] for x in found] == ["Results"] and "1 bout" in found[0]["message"]
-        w.api.record_bout_result(b2, BoutResult("SIMULATED", None, "DRAW"))
+        w.api.record_bout_result(b2, BoutResult("SIMULATED", None, "DRAW", draw_type="UD"))
         assert blockers(w) == [] and w.api.advance_in_game_date() == date(2026, 12, 14)
     finally:
         w.close()

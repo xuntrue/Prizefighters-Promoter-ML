@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` can
 
 from api import database                                            # noqa: E402
 from api.PrizeFighterAPI import (                                   # noqa: E402
-    AFTERMATH_TENDENCIES, PUNCH_FIELDS, Aftermath, BoutResult, FighterRecord, NewBout, NewFighter, PrizefighterAPI,
+    AFTERMATH_TENDENCIES, PUNCH_FIELDS, PUNCH_TYPES, Aftermath, BoutResult, FighterRecord, NewBout, NewFighter, PrizefighterAPI,
     PunchStats, ScoreCard, decision_from_cards, format_stoppage_time, parse_stoppage_time,
 )
 from tests.helpers import World                                     # noqa: E402
@@ -67,10 +67,17 @@ def cards(rounds: int, *judge_scores: list[tuple[int, int]]) -> tuple[ScoreCard,
     return tuple(out)
 
 
+def counts(landed: int = 5, thrown: int = 12) -> dict[str, tuple[int, int]]:
+    """Each of the six punch types landed/thrown; head gets 4/6 of them and body 2/6, so types = head + body."""
+    out = {name: (landed, thrown) for name in PUNCH_TYPES}
+    out |= {"head": (4 * landed, 4 * thrown), "body": (2 * landed, 2 * thrown), "counter": (1, 2)}
+    return out
+
+
 def punches(fighters: tuple[int, int], rounds: list[int | None], landed: int = 5, thrown: int = 12, knockdowns: dict | None = None):
     knockdowns = knockdowns or {}
     return tuple(
-        PunchStats(f, r, {name: (landed, thrown) for name in PUNCH_FIELDS}, knockdowns.get((f, r), 0))
+        PunchStats(f, r, counts(landed, thrown), knockdowns.get((f, r), 0))
         for f in fighters for r in rounds
     )
 
@@ -102,14 +109,14 @@ def count(w: World, table: str) -> int:
 # Pure rules
 # --------------------------------------------------------------------------- #
 def test_decision_from_cards():
-    """UD 3-0, SD 2-1, MD 2-0 with one even; draws: all even, 1-1-even, 1-0 with two even."""
+    """Wins: UD 3-0, SD 2-1, MD 2-0 with one even. Draws: UD all even, SD 1-1 with one even, MD 1-0 with two even."""
     cases = {
         ((40, 36), (39, 37), (38, 38)): ("MD", "red"),
         ((40, 36), (39, 37), (37, 39)): ("SD", "red"),
         ((36, 40), (37, 39), (37, 39)): ("UD", "blue"),
-        ((38, 38), (38, 38), (38, 38)): ("DRAW", None),
-        ((39, 37), (37, 39), (38, 38)): ("DRAW", None),
-        ((39, 37), (38, 38), (38, 38)): ("DRAW", None),
+        ((38, 38), (38, 38), (38, 38)): ("UD", None),
+        ((39, 37), (37, 39), (38, 38)): ("SD", None),
+        ((39, 37), (38, 38), (38, 38)): ("MD", None),
     }
     for scores, expected in cases.items():
         got = decision_from_cards(dict(zip((1, 2, 3), scores)))
@@ -122,6 +129,31 @@ def test_stoppage_time_format():
     assert parse_stoppage_time("2'15\"40") == 13540 and format_stoppage_time(13540) == "2'15\"40"
     assert parse_stoppage_time("0'00\"00") == 0 and parse_stoppage_time("3'00\"00") == 18000
     assert parse_stoppage_time("1'75\"00") is None and parse_stoppage_time("abc") is None
+
+
+def test_punch_types_add_up_to_head_plus_body():
+    """jab + cross + hooks + uppercuts = head + body, for landed and thrown, per round (and in TOTAL mode).
+    Counter is in neither sum."""
+    w = World()
+    try:
+        b = Bout(w)
+        good = spectate_ud(b)
+        assert problems(w, b, good) == []
+        off = dict(counts())
+        off["body"] = (off["body"][0] - 1, off["body"][1])           # one landed punch missing a target
+        rows = list(good.punches)
+        rows[3] = PunchStats(rows[3].fighter_id, rows[3].round, off, 0)
+        found = problems(w, b, replace(good, punches=tuple(rows)))
+        assert len(found) == 1 and "landed by type (30) don't add up to head + body (29)" in found[0] and "round 4" in found[0]
+        heavy = dict(counts(), counter=(99, 99))                       # counters change nothing
+        assert problems(w, b, replace(good, punches=tuple(PunchStats(p.fighter_id, p.round, heavy, 0) for p in good.punches))) == []
+        total = BoutResult("TOTAL", b.red, "UD", scorecards=(ScoreCard(1, None, 40, 36), ScoreCard(2, None, 40, 36), ScoreCard(3, None, 39, 37)),
+                           punches=(PunchStats(b.red, None, counts(), 0), PunchStats(b.blue, None, dict(counts(), head=(20, 47)), 0)),
+                           aftermath=aftermath((b.red, b.blue)))
+        found = problems(w, b, total)
+        assert len(found) == 1 and "Blue corner (totals): punches thrown" in found[0]
+    finally:
+        w.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -187,12 +219,13 @@ def test_total_mode_draw():
     w = World()
     try:
         b = Bout(w)
-        result = BoutResult("TOTAL", None, "DRAW",
+        result = BoutResult("TOTAL", None, "DRAW", draw_type="SD",
                             scorecards=(ScoreCard(1, None, 39, 37), ScoreCard(2, None, 37, 39), ScoreCard(3, None, 38, 38)),
                             punches=punches((b.red, b.blue), [None], landed=60, thrown=150), aftermath=aftermath((b.red, b.blue)))
         w.api.record_bout_result(b.id, result)
         saved = w.api.get_bout_result(b.id)
         assert all(c["round"] is None for c in saved["scorecards"]) and len(saved["punches"]) == 2
+        assert saved["method"] == "DRAW" and saved["draw_type"] == "SD"
         assert b.record(b.red) == (5, 3, 1, 1) and b.record(b.blue) == (4, 1, 2, 2)
     finally:
         w.close()
@@ -233,6 +266,27 @@ def test_scorecards_must_agree_with_a_decision():
         except ValueError:
             pass
         assert count(w, "bout_results") == 0 and b.record(b.red) == (5, 3, 1, 0)
+    finally:
+        w.close()
+
+
+def test_a_draw_is_a_decision_of_a_kind():
+    """A draw needs its kind (UD/SD/MD), even when simulated; the cards must agree with that kind;
+    a win can't have a draw type."""
+    w = World()
+    try:
+        b = Bout(w)
+        md_draw = cards(4, [(10, 9), (9, 10)], [(10, 10)], [(10, 9), (10, 10)])   # 38-38, 40-40, 40-38: two even, one red
+        base = BoutResult("SPECTATE", None, "DRAW", scorecards=md_draw,
+                          punches=punches((b.red, b.blue), [1, 2, 3, 4]), aftermath=aftermath((b.red, b.blue)))
+        assert any("choose the kind of draw" in x for x in problems(w, b, base))                # no kind
+        found = problems(w, b, replace(base, draw_type="SD"))
+        assert found and "say a majority draw, not a split draw" in found[0]
+        assert problems(w, b, replace(base, draw_type="MD")) == []
+        assert problems(w, b, replace(spectate_ud(b), draw_type="UD"))                          # a win with a draw type
+        assert problems(w, b, BoutResult("SIMULATED", None, "DRAW"))                             # simulated: still needs it
+        w.api.record_bout_result(b.id, BoutResult("SIMULATED", None, "DRAW", draw_type="UD"))
+        assert w.api.get_bout_result(b.id)["draw_type"] == "UD"
     finally:
         w.close()
 
@@ -347,7 +401,8 @@ def _reopen_and_compare(w: World, label: str) -> None:
             fresh = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL").fetchall())
     same = all(upgraded.get(n) == fresh[n] for n in RESULT_OBJECTS)
     say(f"{label}: now version {version}; result tables identical to a fresh database: {same}")
-    assert version == database.SCHEMA_VERSION >= 17 and same
+    same = same and upgraded.get("bout_results") == fresh["bout_results"]
+    assert version == database.SCHEMA_VERSION >= 18 and same
 
 
 def test_upgrade_from_version_16():
@@ -360,6 +415,35 @@ def test_upgrade_from_version_16():
             conn.execute("PRAGMA user_version = 16")
         _reopen_and_compare(w, "from v16")
         w.api.record_bout_result(b.id, spectate_ud(b))
+    finally:
+        w.close()
+
+
+def test_upgrade_from_version_17_works_out_earlier_draws():
+    """Draws saved with version 17 (no draw type): the upgrade works out the kind from their cards;
+    a simulated draw (no cards) stays unknown (NULL) instead of being guessed."""
+    w = World()
+    try:
+        b1, b2 = Bout(w), None
+        w.api.record_bout_result(b1.id, BoutResult("TOTAL", None, "DRAW", draw_type="SD",
+                                 scorecards=(ScoreCard(1, None, 39, 37), ScoreCard(2, None, 37, 39), ScoreCard(3, None, 38, 38)),
+                                 punches=punches((b1.red, b1.blue), [None]), aftermath=aftermath((b1.red, b1.blue))))
+        # a second card a week later for a simulated draw
+        w.api.set_in_game_date(date(2026, 12, 14))
+        c, d = w.fighter("US"), w.fighter("GB")
+        saturday2 = w.api.get_upcoming_bout_days(1)[0]
+        b2 = w.api.schedule_bout(NewBout(w.welterweight, c, d, saturday2, 4))
+        w.api.save_card(saturday2, [(b2, "MAIN")], 1)
+        w.api.set_in_game_date(saturday2)
+        w.api.record_bout_result(b2, BoutResult("SIMULATED", None, "DRAW", draw_type="MD"))
+        # turn it back into a version-17 database
+        with sqlite3.connect(w.api._db_path) as conn:
+            conn.execute("ALTER TABLE bout_results DROP COLUMN draw_type")
+            conn.execute("PRAGMA user_version = 17")
+        _reopen_and_compare(w, "from v17")
+        kinds = (w.api.get_bout_result(b1.id)["draw_type"], w.api.get_bout_result(b2)["draw_type"])
+        say(f"draw types after the upgrade: cards SD -> {kinds[0]}, simulated -> {kinds[1]}")
+        assert kinds == ("SD", None)
     finally:
         w.close()
 

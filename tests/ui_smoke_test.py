@@ -137,6 +137,7 @@ def check_results(tab, api, saturday, bouts) -> None:
     """The Results tab: closed before fight night; SPECTATE grids follow the result; TOTAL refuses cards that
     disagree; SIMULATED records only the result; records are updated; Clear asks first."""
     from PySide6.QtWidgets import QMessageBox
+    import ui.tabs.results_tab as module
     main_bout, under, prelim = bouts
     tab.refresh()
     assert not tab.event_open and not tab.mode_buttons["SPECTATE"].isEnabled()      # Monday: not fight night
@@ -162,6 +163,14 @@ def check_results(tab, api, saturday, bouts) -> None:
     tab.save_button.click()
     assert len(QMessageBox.calls) == calls + 1 and "landed (30) is more than thrown" in QMessageBox.calls[-1][2]
     tab.punch_spins[(red_id, 2, "jab", "thrown")].setValue(45)
+    assert "don't add up to head + body" in tab.punch_note.text() and "Red R2 landed (30 by type, 0 head + body)" in tab.punch_note.text()
+    calls = len(QMessageBox.calls)
+    tab.save_button.click()                                                               # refused: no target given
+    assert len(QMessageBox.calls) == calls + 1 and "don't add up to head + body" in QMessageBox.calls[-1][2]
+    tab.punch_spins[(red_id, 2, "head", "landed")].setValue(30)                         # every jab was to the head
+    tab.punch_spins[(red_id, 2, "head", "thrown")].setValue(45)
+    assert tab.punch_note.text() == module.PUNCH_NOTE
+    assert tab.punch_total_labels[(red_id, "jab")].text() == "30 / 45"
     tab.save_button.click()
     after = api.get_record_for_fighter(red_id)
     assert (after["wins"], after["ko_wins"]) == (before["wins"] + 1, before["ko_wins"] + 1)
@@ -178,11 +187,15 @@ def check_results(tab, api, saturday, bouts) -> None:
     tab.score_spins[(1, None, "blue")].setValue(57)                                       # judge 1 has red ahead: 1-0-2 is still a draw
     tab.score_spins[(2, None, "red")].setValue(56)                                        # judge 2 blue: 1-1-1, a draw
     tab.score_spins[(3, None, "blue")].setValue(58)                                       # judge 3 red: 2-1, a split decision
+    assert [tab.method_combo.itemData(i) for i in range(tab.method_combo.count())] == ["UD", "SD", "MD"]   # a draw is a decision
+    tab.method_combo.setCurrentIndex(tab.method_combo.findData("SD"))
     tab.save_button.click()
-    assert "say SD" in QMessageBox.calls[-1][2]
-    tab.score_spins[(3, None, "blue")].setValue(60)
+    assert "say SD for the red corner, not a split draw" in QMessageBox.calls[-1][2]
+    tab.score_spins[(3, None, "blue")].setValue(60)                                       # judge 3 even: a split draw
     tab.save_button.click()
-    assert api.get_bout_result(under)["method"] == "DRAW"
+    saved = api.get_bout_result(under)
+    assert (saved["method"], saved["draw_type"]) == ("DRAW", "SD"), saved
+    assert "draw (split draw)" in tab.status_label.text()
     print("OK: Results TOTAL: cards that disagree with a draw refused, then saved.")
 
     # SIMULATED, the prelim: only the result; the detail pages stay off

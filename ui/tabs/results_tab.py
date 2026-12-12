@@ -17,6 +17,7 @@ then saves the result, updates both fighters' records and completes the bout. Cl
 """
 
 from __future__ import annotations
+from dataclasses import replace
 from datetime import date
 
 from PySide6.QtCore import Qt
@@ -44,6 +45,8 @@ from api.PrizeFighterAPI import (
     MAX_PRIZE_MONEY,
     PUNCH_FIELDS,
     PUNCH_LABELS,
+    PUNCH_TARGETS,
+    PUNCH_TYPES,
     STOPPAGES,
     TENDENCY_PAIRS,
     TKO_REASONS,
@@ -55,6 +58,7 @@ from api.PrizeFighterAPI import (
     ScoreCard,
     card_totals,
     decision_from_cards,
+    describe_decision,
     format_stoppage_time,
     parse_stoppage_time,
 )
@@ -68,7 +72,10 @@ MODES = {
     "SIMULATED": "Used the game's simulate button: only the winner, the method and (for KO/TKO) the round.",
 }
 NO_REASON = "(not given)"
+DRAW_NAMES = {"UD": "unanimous draw", "SD": "split draw", "MD": "majority draw"}
 DEFAULT_TIME = "0'00\"00"
+PUNCH_NOTE = ("Each round: L (landed) then T (thrown); landed can't be more than thrown, and the six punch types "
+              "must add up to head + body (for landed and for thrown). Counters are in neither sum.")
 MAX_ROUND_PUNCHES, MAX_TOTAL_PUNCHES = 999, 99_999
 _TENDENCY_LABELS = {name: f"{a} vs {b}" for name, a, b, _group in TENDENCY_PAIRS}
 
@@ -80,6 +87,13 @@ def _spin(low: int, high: int, value: int, width: int = 58) -> QSpinBox:
     spin.setMinimumWidth(width)
     spin.setAlignment(Qt.AlignmentFlag.AlignRight)
     return spin
+
+
+def _subheader(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setStyleSheet("color: #666;")
+    return label
 
 
 def _header(text: str) -> QLabel:
@@ -177,7 +191,7 @@ class ResultsTab(QWidget):
         grid.setColumnStretch(2, 1)
         self.winner_combo = QComboBox()
         self.method_combo = QComboBox()
-        self.method_combo.addItems(WIN_METHODS)
+        self._fill_methods(draw=False)
         self.end_round_spin = _spin(1, 12, 1)
         self.end_round_spin.setMaximumWidth(90)
         self.time_edit = QLineEdit(DEFAULT_TIME)
@@ -197,8 +211,8 @@ class ResultsTab(QWidget):
         self.result_note.setWordWrap(True)
         grid.addWidget(self.result_note, len(rows), 0, 1, 3)
         grid.setRowStretch(len(rows) + 1, 1)
-        for signal in (self.winner_combo.currentIndexChanged, self.method_combo.currentIndexChanged,
-                       self.end_round_spin.valueChanged):
+        self.winner_combo.currentIndexChanged.connect(self._winner_changed)
+        for signal in (self.method_combo.currentIndexChanged, self.end_round_spin.valueChanged):
             signal.connect(self._result_changed)
         return page
 
@@ -222,7 +236,7 @@ class ResultsTab(QWidget):
         self.punch_tabs.addTab(self.red_punch_area, "Red corner")
         self.punch_tabs.addTab(self.blue_punch_area, "Blue corner")
         layout.addWidget(self.punch_tabs, 1)
-        self.punch_note = QLabel("Landed is always entered before thrown; landed can't be more than thrown.")
+        self.punch_note = QLabel(PUNCH_NOTE)
         self.punch_note.setWordWrap(True)
         layout.addWidget(self.punch_note)
         return page
@@ -243,7 +257,7 @@ class ResultsTab(QWidget):
             }
             for name in AFTERMATH_TENDENCIES:
                 spins[name] = _spin(-100, 100, 0, 70)
-            captions = {"prize_money": f"Prize money (0-{MAX_PRIZE_MONEY})", "fans": "Fans gained", "xp": "XP gained"}
+            captions = {"prize_money": f"Prize money (0-{MAX_PRIZE_MONEY})", "fans": "Fans", "xp": "XP gained"}
             line = 0
             for name, spin in spins.items():
                 if name == AFTERMATH_TENDENCIES[0]:
@@ -419,16 +433,39 @@ class ResultsTab(QWidget):
     # ------------------------------------------------------------------ #
     # The result page
     # ------------------------------------------------------------------ #
+    def _fill_methods(self, draw: bool) -> None:
+        """A win: UD, SD, MD, KO, TKO. A draw is always a decision: UD, SD or MD (unanimous, split, majority
+        draw). Keeps the current choice when it still applies. Emits nothing."""
+        keep = self.method_combo.currentData()
+        self.method_combo.blockSignals(True)
+        self.method_combo.clear()
+        if draw:
+            for code in DECISIONS:
+                self.method_combo.addItem(f"{code} ({DRAW_NAMES[code]})", code)
+        else:
+            for code in WIN_METHODS:
+                self.method_combo.addItem(code, code)
+        index = self.method_combo.findData(keep) if keep is not None else -1
+        self.method_combo.setCurrentIndex(max(index, 0))
+        self.method_combo.blockSignals(False)
+
+    def _winner_changed(self, *_args) -> None:
+        self._fill_methods(draw=self.winner_combo.currentData() == DRAW)
+        self._result_changed()
+
     def _method(self) -> str | None:
         side = self.winner_combo.currentData()
         if side == DRAW:
             return DRAW
-        return self.method_combo.currentText() if side else None
+        return self.method_combo.currentData() if side else None
+
+    def _draw_type(self) -> str | None:
+        return self.method_combo.currentData() if self.winner_combo.currentData() == DRAW else None
 
     def _update_result_widgets(self) -> None:
         method = self._method()
         stoppage = method in STOPPAGES
-        self.method_combo.setEnabled(self.winner_combo.currentData() in ("red", "blue"))
+        self.method_combo.setEnabled(self.winner_combo.currentData() in ("red", "blue", DRAW))
         self.end_round_spin.setEnabled(stoppage)
         self.time_edit.setEnabled(stoppage and self.mode != "SIMULATED")
         self.reason_combo.setEnabled(method == "TKO")
@@ -533,36 +570,54 @@ class ResultsTab(QWidget):
         return widget
 
     def _build_punch_grid(self, fighter_id: int) -> QWidget:
-        """Rounds across; per punch field a 'landed' row then a 'thrown' row; 'Knocked down' last."""
+        """Rounds across, each round two inputs: L (landed) then T (thrown); one row per punch field, grouped
+        as the six punch types, the two targets, counters, then 'Knocked down' (one input per round).
+        Inputs are created left to right, so TAB goes R1 L, R1 T, R2 L, ..., then the next row."""
         widget = QWidget()
         grid = QGridLayout(widget)
+        grid.setHorizontalSpacing(4)
         columns = self._columns(self._rounds_reached())
-        for c, rnd in enumerate(columns, start=1):
-            grid.addWidget(_header(f"R{rnd}" if rnd else "Total"), 0, c)
+        for i, rnd in enumerate(columns):
+            c = 1 + 2 * i
+            grid.addWidget(_header(f"R{rnd}" if rnd else "Total"), 0, c, 1, 2)
+            grid.addWidget(_subheader("L"), 1, c)
+            grid.addWidget(_subheader("T"), 1, c + 1)
+        total_column = 1 + 2 * len(columns)
         if self.mode == "SPECTATE":
-            grid.addWidget(_header("Total"), 0, len(columns) + 1)
+            grid.addWidget(_header("Total"), 0, total_column)
+            grid.addWidget(_subheader("L / T"), 1, total_column)
         top = MAX_ROUND_PUNCHES if self.mode == "SPECTATE" else MAX_TOTAL_PUNCHES
-        rows = [(name, kind) for name in PUNCH_FIELDS for kind in ("landed", "thrown")] + [("knockdowns", None)]
-        r = 0
-        for name, kind in rows:
-            r += 1
-            if r > 1 and kind != "thrown":       # a gap before each landed/thrown pair (spacer row)
-                grid.setRowMinimumHeight(r, 6)
+        groups = (PUNCH_TYPES, PUNCH_TARGETS, ("counter",), ("knockdowns",))
+        r = 1
+        for g, group in enumerate(groups):
+            if g:                                # a gap between groups (spacer row: TAB order unaffected)
                 r += 1
-            caption = "Knocked down" if kind is None else f"{PUNCH_LABELS[name]} {kind}"
-            grid.addWidget(QLabel(caption), r, 0)
-            for c, rnd in enumerate(columns, start=1):
-                key = (fighter_id, rnd, name, kind)
-                spin = _spin(0, 9 if kind is None and rnd else (99 if kind is None else top), self._punches.get(key, 0))
-                spin.valueChanged.connect(self._refresh_totals)
-                grid.addWidget(spin, r, c)
-                self.punch_spins[key] = spin
-            if self.mode == "SPECTATE":
-                total = QLabel("")
-                total.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                grid.addWidget(total, r, len(columns) + 1)
-                self.punch_total_labels[(fighter_id, name, kind)] = total
-        grid.setColumnStretch(len(columns) + 2, 1)
+                grid.setRowMinimumHeight(r, 8)
+            for name in group:
+                r += 1
+                grid.addWidget(QLabel("Knocked down" if name == "knockdowns" else PUNCH_LABELS[name]), r, 0)
+                for i, rnd in enumerate(columns):
+                    c = 1 + 2 * i
+                    if name == "knockdowns":     # one number per round, across both sub-columns
+                        key = (fighter_id, rnd, name, None)
+                        spin = _spin(0, 9 if rnd else 99, self._punches.get(key, 0), 50)
+                        spin.valueChanged.connect(self._refresh_totals)
+                        grid.addWidget(spin, r, c, 1, 2)
+                        self.punch_spins[key] = spin
+                        continue
+                    for offset, kind in enumerate(("landed", "thrown")):
+                        key = (fighter_id, rnd, name, kind)
+                        spin = _spin(0, top, self._punches.get(key, 0), 50)
+                        spin.setToolTip(f"{PUNCH_LABELS[name]} {kind}" + (f", round {rnd}" if rnd else ""))
+                        spin.valueChanged.connect(self._refresh_totals)
+                        grid.addWidget(spin, r, c + offset)
+                        self.punch_spins[key] = spin
+                if self.mode == "SPECTATE":
+                    total = QLabel("")
+                    total.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    grid.addWidget(total, r, total_column)
+                    self.punch_total_labels[(fighter_id, name)] = total
+        grid.setColumnStretch(total_column + 1, 1)
         grid.setRowStretch(r + 1, 1)
         return widget
 
@@ -584,28 +639,43 @@ class ResultsTab(QWidget):
             totals = card_totals(cards)
             said, side = decision_from_cards(totals)
             shown = "   ".join(f"Judge {j}: {r}-{b}" for j, (r, b) in totals.items())
-            verdict = "a draw" if said == DRAW else f"{said} for {bout[side + '_last_name']}"
+            verdict = describe_decision(said, None) if side is None else f"{said} for {bout[side + '_last_name']}"
             if method in DECISIONS + (DRAW,):
-                winner_side = self.winner_combo.currentData()
-                agrees = (said, side) == (method, None if winner_side == DRAW else winner_side)
+                entered = (self._draw_type(), None) if method == DRAW else (method, self.winner_combo.currentData())
+                agrees = (said, side) == entered
                 colour, extra = (GOOD_COLOUR, "matches the result") if agrees else (BAD_COLOUR, "does NOT match the result")
             else:
                 colour, extra = "#666", "a stoppage doesn't need to match the cards"
             self.score_note.setText(f"{shown}   →   the cards say {verdict} ({extra}).")
             self.score_note.setStyleSheet(f"color: {colour};")
-        problems = []
-        for (fighter_id, name, kind), label in self.punch_total_labels.items():
-            total = sum(spin.value() for (f, _r, n, k), spin in self.punch_spins.items() if (f, n, k) == (fighter_id, name, kind))
-            label.setText(str(total))
+        def total(fighter_id: int, name: str, kind: str | None) -> int:
+            return sum(spin.value() for (f, _r, n, k), spin in self.punch_spins.items() if (f, n, k) == (fighter_id, name, kind))
+
+        for (fighter_id, name), label in self.punch_total_labels.items():
+            label.setText(str(total(fighter_id, name, None)) if name == "knockdowns"
+                          else f"{total(fighter_id, name, 'landed')} / {total(fighter_id, name, 'thrown')}")
+        over, unbalanced = [], []
+        corner = {bout["red_fighter_id"]: "Red", bout["blue_fighter_id"]: "Blue"}
         for (fighter_id, rnd, name, kind), spin in self.punch_spins.items():
             if kind == "landed" and spin.value() > self.punch_spins[(fighter_id, rnd, name, "thrown")].value():
-                corner = "Red" if fighter_id == bout["red_fighter_id"] else "Blue"
-                problems.append(f"{corner} {PUNCH_LABELS[name]}" + (f" R{rnd}" if rnd else ""))
-        if problems:
-            self.punch_note.setText("Landed is more than thrown: " + ", ".join(problems))
+                over.append(f"{corner[fighter_id]} {PUNCH_LABELS[name]}" + (f" R{rnd}" if rnd else ""))
+        for fighter_id, rnd in sorted({(k[0], k[1]) for k in self.punch_spins}, key=lambda x: (x[0], x[1] or 0)):
+            for kind in ("landed", "thrown"):
+                by_type = sum(self.punch_spins[(fighter_id, rnd, n, kind)].value() for n in PUNCH_TYPES)
+                by_target = sum(self.punch_spins[(fighter_id, rnd, n, kind)].value() for n in PUNCH_TARGETS)
+                if by_type != by_target:
+                    unbalanced.append(f"{corner[fighter_id]}{' R' + str(rnd) if rnd else ''} {kind} "
+                                      f"({by_type} by type, {by_target} head + body)")
+        messages = []
+        if over:
+            messages.append("Landed is more than thrown: " + ", ".join(over) + ".")
+        if unbalanced:
+            messages.append("Punch types don't add up to head + body: " + ", ".join(unbalanced) + ".")
+        if messages:
+            self.punch_note.setText("  ".join(messages))
             self.punch_note.setStyleSheet(f"color: {BAD_COLOUR};")
         else:
-            self.punch_note.setText("Landed is always entered before thrown; landed can't be more than thrown.")
+            self.punch_note.setText(PUNCH_NOTE)
             self.punch_note.setStyleSheet("")
 
     # ------------------------------------------------------------------ #
@@ -637,6 +707,7 @@ class ResultsTab(QWidget):
             end_round=self.end_round_spin.value() if stoppage else None,
             stoppage_time_cs=time,
             tko_reason=self.reason_combo.currentData() if method == "TKO" else None,
+            draw_type=self._draw_type(),
         )
         if self.mode in (None, "SIMULATED"):
             return result
@@ -651,8 +722,7 @@ class ResultsTab(QWidget):
             spins = self.aftermath_spins[corner]
             aftermath.append(Aftermath(fighter_id, spins["prize_money"].value(), spins["fans"].value(), spins["xp"].value(),
                                        {name: spins[name].value() for name in AFTERMATH_TENDENCIES}))
-        return BoutResult(result.mode, result.winner_fighter_id, result.method, result.end_round,
-                          result.stoppage_time_cs, result.tko_reason, self._scorecards(), tuple(punches), tuple(aftermath))
+        return replace(result, scorecards=self._scorecards(), punches=tuple(punches), aftermath=tuple(aftermath))
 
     # ------------------------------------------------------------------ #
     # Clear and save
@@ -661,6 +731,7 @@ class ResultsTab(QWidget):
         for widget in (self.winner_combo, self.method_combo, self.end_round_spin, self.reason_combo):
             widget.blockSignals(True)
         self.winner_combo.setCurrentIndex(0)
+        self._fill_methods(draw=False)
         self.method_combo.setCurrentIndex(0)
         self.end_round_spin.setValue(1)
         self.reason_combo.setCurrentIndex(0)
@@ -720,7 +791,8 @@ class ResultsTab(QWidget):
     @staticmethod
     def _describe(bout: dict, result: BoutResult) -> str:
         if result.method == DRAW:
-            return f"{bout['red_name']} and {bout['blue_name']} draw"
+            kind = f" ({DRAW_NAMES[result.draw_type]})" if result.draw_type in DRAW_NAMES else ""
+            return f"{bout['red_name']} and {bout['blue_name']} draw{kind}"
         winner, loser = ((bout["red_name"], bout["blue_name"]) if result.winner_fighter_id == bout["red_fighter_id"]
                          else (bout["blue_name"], bout["red_name"]))
         text = f"{winner} beats {loser} by {result.method}"
@@ -737,4 +809,5 @@ class ResultsTab(QWidget):
             return "(not found)"
         return self._describe(bout, BoutResult(saved["recording_mode"], saved["winner_fighter_id"], saved["method"],
                                                saved["end_round"] if saved["method"] in STOPPAGES else None,
-                                               saved["stoppage_time_cs"], saved["tko_reason"])) + f" ({saved['recording_mode']})"
+                                               saved["stoppage_time_cs"], saved["tko_reason"],
+                                               saved.get("draw_type"))) + f" ({saved['recording_mode']})"

@@ -13,7 +13,8 @@ Recording modes (how much of the bout the user saw):
              the round are known. No stoppage time, scorecards, punches or aftermath.
 
 The result:
-* a winner by UD, SD, MD, KO or TKO, or a decision DRAW (no winner);
+* a winner by UD, SD, MD, KO or TKO, or a DRAW (no winner). Draws only come from decisions, so a draw
+  has its own decision type: UD (unanimous draw), SD (split draw) or MD (majority draw);
 * KO/TKO: the round it ended in (1..scheduled rounds) and, unless simulated, the stoppage time within
   the round, 0'00"00 to 3'00"00 (stored in hundredths of a second); TKO may give a reason;
 * decisions go the distance: the bout reached its scheduled number of rounds.
@@ -22,16 +23,19 @@ Scorecards (10-point must system, three judges): every COMPLETED round, i.e. all
 and rounds 1..N-1 for a stoppage in round N. Per round each score is 0-10 and at least one fighter
 scores 10. For decisions the cards must agree with the result (a card "favours" whoever has more points):
 UD = all three favour the winner; SD = two favour the winner, one the loser; MD = two favour the winner,
-one is even; DRAW = anything else (all three even, 1-1 with one even, or 1-0 with two even). Stoppages:
-no agreement needed (a fighter can be behind on the cards and still win by KO).
+one is even. Draws: a unanimous draw (UD) has all three cards even, a split draw (SD) one card each way
+and one even, a majority draw (MD) two even and one for a fighter. Stoppages: no agreement needed (a
+fighter can be behind on the cards and still win by KO).
 
 Punch statistics: per fighter, for every round reached (stoppage round included), landed and thrown for
 jab, cross, lead hook, rear hook, lead uppercut, rear uppercut, head, body and counter, plus how many
-times the fighter was knocked down. Landed never exceeds thrown (per round, so also in total).
+times the fighter was knocked down. Landed never exceeds thrown (per round, so also in total). The six
+punch types add up to head + body, for landed and for thrown (per round, or the totals in TOTAL mode).
 "Knocked down" counts the times THIS fighter went down. A TKO by the 3 knockdown rule needs the loser
 down at least 3 times in the final round (in total, in TOTAL mode).
 
-Aftermath: per fighter, prize money (0-1000), fans and XP gained (>= 0), and the change of the five
+Aftermath: per fighter, prize money (0-1000), fans (the fighter's NEW TOTAL fan count after the bout, not
+the gain) and XP gained (both >= 0), and the change of the five
 whole-bout tendencies (any whole number, default 0).
 """
 
@@ -54,6 +58,11 @@ ROUND_LENGTH_CS = 3 * 60 * 100                # a round lasts 3 minutes (in hund
 
 PUNCH_FIELDS = ("jab", "cross", "lead_hook", "rear_hook", "lead_uppercut", "rear_uppercut", "head", "body", "counter")
 PUNCH_LABELS = {name: name.replace("_", " ").title() for name in PUNCH_FIELDS}
+# Every punch is one of the six types AND lands on (or is aimed at) exactly one target, so for each fighter
+# and round: jab + cross + hooks + uppercuts = head + body, for landed and for thrown. Counter is a
+# property of a punch (thrown as a counter), not a type or a target, so it is in neither sum.
+PUNCH_TYPES = ("jab", "cross", "lead_hook", "rear_hook", "lead_uppercut", "rear_uppercut")
+PUNCH_TARGETS = ("head", "body")
 AFTERMATH_TENDENCIES = ("body_head", "single_combinations", "speed_power", "inside_outside", "block_dodge")
 MAX_PRIZE_MONEY = 1000
 
@@ -88,7 +97,7 @@ class Aftermath:
 
     fighter_id: int
     prize_money: int = 0
-    fans: int = 0
+    fans: int = 0                              # the fighter's total fan count after the bout (not the gain)
     xp: int = 0
     tendency_changes: dict[str, int] = field(default_factory=lambda: dict.fromkeys(AFTERMATH_TENDENCIES, 0))
 
@@ -103,6 +112,7 @@ class BoutResult:
     end_round: int | None = None               # KO/TKO only (decisions: the scheduled rounds, filled in)
     stoppage_time_cs: int | None = None        # KO/TKO, not SIMULATED: time in the round, hundredths of a second
     tko_reason: str | None = None              # TKO only, optional
+    draw_type: str | None = None               # DRAW only, required: UD (unanimous), SD (split) or MD (majority)
     scorecards: tuple[ScoreCard, ...] = ()
     punches: tuple[PunchStats, ...] = ()
     aftermath: tuple[Aftermath, ...] = ()
@@ -144,8 +154,9 @@ def card_totals(scorecards: tuple[ScoreCard, ...] | list[ScoreCard]) -> dict[int
 
 
 def decision_from_cards(totals: dict[int, tuple[int, int]]) -> tuple[str, str | None]:
-    """What three cards say: (method, 'red'/'blue'/None). UD 3-0, SD 2-1, MD 2-0 with one even;
-    anything else is a DRAW (all even, 1-1 with one even, or one card for a fighter and two even)."""
+    """What three cards say: (decision, 'red'/'blue', or None for a draw).
+    Wins: UD 3-0, SD 2-1, MD 2-0 with one even. Draws: UD all three even, SD 1-1 with one even,
+    MD two even and one for a fighter."""
     red = sum(1 for r, b in totals.values() if r > b)
     blue = sum(1 for r, b in totals.values() if b > r)
     for side, mine, theirs in (("red", red, blue), ("blue", blue, red)):
@@ -153,7 +164,15 @@ def decision_from_cards(totals: dict[int, tuple[int, int]]) -> tuple[str, str | 
             return "UD", side
         if mine == 2:
             return ("SD", side) if theirs == 1 else ("MD", side)
-    return DRAW, None
+    even = 3 - red - blue
+    return {3: "UD", 1: "SD", 2: "MD"}[even], None
+
+
+def describe_decision(decision: str, side: str | None) -> str:
+    """'UD' + 'red' -> 'UD for the red corner'; 'SD' + None -> 'a split draw'."""
+    if side is None:
+        return {"UD": "a unanimous draw", "SD": "a split draw", "MD": "a majority draw"}[decision]
+    return f"{decision} for the {side} corner"
 
 
 # --------------------------------------------------------------------------- #
@@ -190,6 +209,8 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
     if result.method == DRAW:
         if result.winner_fighter_id is not None:
             errors.append("A draw has no winner.")
+        if result.draw_type not in DECISIONS:
+            errors.append(f"A draw is a decision: choose the kind of draw ({', '.join(DECISIONS)}).")
     elif result.method in WIN_METHODS:
         if result.winner_fighter_id not in fighters:
             errors.append("Choose the winner (red or blue corner), or a draw.")
@@ -209,6 +230,8 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
             errors.append("Only a KO or TKO ends before the scheduled rounds.")
         if result.stoppage_time_cs is not None:
             errors.append("Only a KO or TKO has a stoppage time.")
+    if result.draw_type is not None and result.method != DRAW:
+        errors.append("Only a draw has a draw type.")
     if result.tko_reason is not None and (result.method != "TKO" or result.tko_reason not in TKO_REASONS):
         errors.append(f"A TKO reason must be one of: {', '.join(TKO_REASONS)} (and only for a TKO).")
     if errors:
@@ -241,16 +264,14 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
             elif card.round is not None and MAX_SCORE not in (card.red, card.blue):
                 errors.append(f"{where}: one fighter must score {MAX_SCORE} (10-point must system).")
         if not errors and result.method in DECISIONS + (DRAW,):
-            cards_method, cards_side = decision_from_cards(card_totals(result.scorecards))
+            cards_decision, cards_side = decision_from_cards(card_totals(result.scorecards))
             winner_side = {red_id: "red", blue_id: "blue"}.get(result.winner_fighter_id)
-            if (cards_method, cards_side) != (result.method, winner_side):
+            entered = (result.draw_type, None) if result.method == DRAW else (result.method, winner_side)
+            if (cards_decision, cards_side) != entered:
                 totals = card_totals(result.scorecards)
-                shown = ", ".join(
-                    f"{r}-{b}" for r, b in (totals[j] for j in JUDGES)
-                )
-                said = "a draw" if cards_method == DRAW else f"{cards_method} for the {cards_side} corner"
-                errors.append(f"The scorecards ({bout['red_last_name']}-{bout['blue_last_name']}: {shown}) say {said}, "
-                              f"not the result entered.")
+                shown = ", ".join(f"{r}-{b}" for r, b in (totals[j] for j in JUDGES))
+                errors.append(f"The scorecards ({bout['red_last_name']}-{bout['blue_last_name']}: {shown}) say "
+                              f"{describe_decision(cards_decision, cards_side)}, not {describe_decision(*entered)}.")
 
     # --- punch statistics ---
     expected = [None] if mode == "TOTAL" else list(range(1, reached + 1))
@@ -274,6 +295,11 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
                     errors.append(f"{where}: {PUNCH_LABELS[name]} landed ({landed}) is more than thrown ({thrown}).")
             if p.knockdowns < 0:
                 errors.append(f"{where}: knocked down can't be negative.")
+            for index, kind in enumerate(("landed", "thrown")):
+                by_type = sum(p.counts[name][index] for name in PUNCH_TYPES)
+                by_target = sum(p.counts[name][index] for name in PUNCH_TARGETS)
+                if by_type != by_target:
+                    errors.append(f"{where}: punches {kind} by type ({by_type}) don't add up to head + body ({by_target}).")
         if result.method == "TKO" and result.tko_reason == "3 knockdown rule" and not errors:
             loser = blue_id if result.winner_fighter_id == red_id else red_id
             last = [p for p in result.punches if p.fighter_id == loser and p.round in (reached, None)]
@@ -319,11 +345,11 @@ def record_result(conn: sqlite3.Connection, bout_id: int, result: BoutResult, to
     conn.execute(
         """
         INSERT INTO bout_results (bout_id, recording_mode, winner_fighter_id, method, end_round, stoppage_time_cs,
-                                  tko_reason, recorded_in_game_date, recorded_real_date)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  tko_reason, recorded_in_game_date, recorded_real_date, draw_type)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (bout_id, result.mode, result.winner_fighter_id, result.method, end_round, result.stoppage_time_cs,
-         result.tko_reason, today.isoformat(), real),
+         result.tko_reason, today.isoformat(), real, result.draw_type),
     )
     conn.executemany(
         "INSERT INTO bout_scorecards (bout_id, judge, round, red_score, blue_score) VALUES (?, ?, ?, ?, ?)",

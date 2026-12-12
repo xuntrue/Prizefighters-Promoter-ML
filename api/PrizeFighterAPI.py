@@ -43,6 +43,8 @@ from .results import (
     MAX_PRIZE_MONEY,
     PUNCH_FIELDS,
     PUNCH_LABELS,
+    PUNCH_TARGETS,
+    PUNCH_TYPES,
     RECORDING_MODES,
     ROUND_LENGTH_CS,
     STOPPAGES,
@@ -54,6 +56,7 @@ from .results import (
     ScoreCard,
     card_totals,
     decision_from_cards,
+    describe_decision,
     format_stoppage_time,
     parse_stoppage_time,
 )
@@ -115,8 +118,8 @@ __all__ = [
     "MIN_ATTRIBUTE", "MAX_ATTRIBUTE", "ATTRIBUTE_STEP", "attribute_field",
     "FighterProfile", "ProfileBaseline", "format_age", "PrefightSheet",
     "BoutResult", "ScoreCard", "PunchStats", "Aftermath", "RECORDING_MODES", "WIN_METHODS", "DRAW", "DECISIONS",
-    "STOPPAGES", "TKO_REASONS", "JUDGES", "PUNCH_FIELDS", "PUNCH_LABELS", "AFTERMATH_TENDENCIES", "MAX_PRIZE_MONEY",
-    "ROUND_LENGTH_CS", "card_totals", "decision_from_cards", "parse_stoppage_time", "format_stoppage_time",
+    "STOPPAGES", "TKO_REASONS", "JUDGES", "PUNCH_FIELDS", "PUNCH_LABELS", "PUNCH_TYPES", "PUNCH_TARGETS", "AFTERMATH_TENDENCIES", "MAX_PRIZE_MONEY",
+    "ROUND_LENGTH_CS", "card_totals", "decision_from_cards", "describe_decision", "parse_stoppage_time", "format_stoppage_time",
 ]
 
 logger = logging.getLogger(__name__)
