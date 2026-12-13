@@ -115,6 +115,23 @@ def test_rank_and_champion_come_from_the_latest_ranking():
         w.close()
 
 
+def test_division_standing_for_matchmaking():
+    """Schedule Bouts' Rank row: nothing before any ranking; then #n, not ranked (None), or the champion."""
+    w = World()
+    try:
+        a, b_, c = (sign(w, n, date(1995, 1, i + 1), FighterRecord(5, 1, 1, 0)) for i, n in enumerate("ABC"))
+        assert w.api.get_division_standing(w.welterweight, a) == {"rank": None, "is_champion": False, "ranking_id": None, "month_label": ""}
+        w.api.set_champion(w.welterweight, a)
+        w.api.record_ranking(w.welterweight, [a, b_])
+        standings = {name: w.api.get_division_standing(w.welterweight, f) for name, f in (("A", a), ("B", b_), ("C", c))}
+        say(f"standings: {standings}")
+        assert standings["A"]["is_champion"] and standings["A"]["rank"] == 1 and standings["A"]["month_label"] == "December 2026"
+        assert (standings["B"]["rank"], standings["B"]["is_champion"]) == (2, False)
+        assert standings["C"]["rank"] is None and standings["C"]["ranking_id"] is not None
+    finally:
+        w.close()
+
+
 def test_problems_are_red():
     """A fighter outside the bout, or without a professional record, is red (nothing can be saved)."""
     w = World()

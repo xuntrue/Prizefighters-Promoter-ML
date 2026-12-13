@@ -405,6 +405,64 @@ def _reopen_and_compare(w: World, label: str) -> None:
     assert version == database.SCHEMA_VERSION >= 18 and same
 
 
+def test_recent_results_newest_first():
+    """Four bouts on four Saturdays: the last three come back newest first as L, D, W, with opponent and method."""
+    w = World()
+    try:
+        me = w.fighter("US")
+        opponents = [w.fighter(c) for c in ("GB", "PH", "MX", "JP")]
+        results = [("KO", "me", None), ("UD", "me", None), ("DRAW", None, "MD"), ("TKO", "them", None)]
+        saturdays = w.api.get_upcoming_bout_days(4)
+        for saturday, opponent, (method, who, draw_type) in zip(saturdays, opponents, results):
+            monday = date.fromordinal(saturday.toordinal() - 5)
+            w.api.set_in_game_date(monday)
+            bout = w.api.schedule_bout(NewBout(w.welterweight, me, opponent, saturday, 4))
+            w.api.save_card(saturday, [(bout, "MAIN")], 1)
+            w.api.set_in_game_date(saturday)
+            winner = {"me": me, "them": opponent, None: None}[who]
+            w.api.record_bout_result(bout, BoutResult("SIMULATED", winner, method, draw_type=draw_type,
+                                                      end_round=2 if method in ("KO", "TKO") else None))
+        recent = w.api.get_recent_results(me, 3)
+        for r in recent:
+            say(f"{r['bout_date']}  {r['outcome']}  {r['method']}{' ' + r['draw_type'] if r['draw_type'] else ''}"
+                f"  vs {r['opponent_name']} ({r['opponent_country']})")
+        assert [r["outcome"] for r in recent] == ["L", "D", "W"]
+        assert [r["opponent_id"] for r in recent] == opponents[:0:-1]
+        assert recent[0]["method"] == "TKO" and recent[0]["end_round"] == 2 and recent[1]["draw_type"] == "MD"
+        assert [r["outcome"] for r in w.api.get_recent_results(opponents[3])] == ["W"]
+        assert len(w.api.get_recent_results(me, 10)) == 4 and w.api.get_recent_results(w.fighter("US")) == []
+    finally:
+        w.close()
+
+
+def test_one_bout_at_a_time():
+    """A fighter with a bout not yet completed (scheduled, on a card, awaiting its result) can't be booked again,
+    on any date; once the result is in, he can. The corner list marks him as booked meanwhile."""
+    w = World()
+    try:
+        a, b, c = w.fighter("US"), w.fighter("GB"), w.fighter("PH")
+        week1, week2 = w.api.get_upcoming_bout_days(2)
+        first = w.api.schedule_bout(NewBout(w.welterweight, a, b, week1, 4))
+        try:
+            w.api.schedule_bout(NewBout(w.welterweight, c, a, week2, 4))
+        except ValueError as exc:
+            say(f"second booking -> {exc}")
+            assert "Blue corner" in str(exc) and "already booked" in str(exc)
+        else:
+            raise AssertionError("a fighter was booked twice")
+        booked = {f["fighter_id"]: f["booked_bout_date"] for f in w.api.get_eligible_fighters(w.welterweight)}
+        assert booked[a] == week1.isoformat() and booked[c] is None
+        w.api.save_card(week1, [(first, "MAIN")], 1)
+        w.api.set_in_game_date(week1)
+        w.api.record_bout_result(first, BoutResult("SIMULATED", a, "KO", end_round=2))
+        w.api.set_in_game_date(date.fromordinal(week2.toordinal() - 5))
+        w.api.schedule_bout(NewBout(w.welterweight, c, a, week2, 4))           # free again
+        recent = w.api.get_recent_results(a)
+        assert (recent[0]["end_round"], recent[0]["scheduled_rounds"]) == (2, 4)  # shown as 'KO 2/4'
+    finally:
+        w.close()
+
+
 def test_upgrade_from_version_16():
     w = World()
     try:

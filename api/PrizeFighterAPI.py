@@ -550,6 +550,12 @@ class PrizefighterAPI:
         with self._connect() as conn:
             results.record_result(conn, bout_id, result, game_state.get_in_game_date(conn))
 
+    def get_recent_results(self, fighter_id: int, limit: int = 3) -> list[dict]:
+        """A fighter's last `limit` recorded results, newest first: `bout_id, bout_date, outcome` (W/L/D),
+        `method, draw_type, end_round, opponent_id, opponent_name, opponent_country`."""
+        with self._connect() as conn:
+            return results.recent_results(conn, fighter_id, limit)
+
     def get_bout_result(self, bout_id: int) -> dict | None:
         """A recorded result with `scorecards`, `punches` and `aftermath` (lists of rows), or `None`."""
         with self._connect() as conn:
@@ -560,6 +566,11 @@ class PrizefighterAPI:
         """Whether rankings can be recorded today, for which game month, and which divisions are done."""
         with self._connect() as conn:
             return rankings.recording_overview(conn, game_state.get_in_game_date(conn))
+
+    def get_division_standing(self, weight_class_id: int, fighter_id: int) -> dict:
+        """A fighter's place in the division's latest ranking: `{rank (or None), is_champion, ranking_id, month_label}`."""
+        with self._connect() as conn:
+            return rankings.division_standing(conn, weight_class_id, fighter_id)
 
     def get_ranking_eligible_fighters(self, weight_class_id: int) -> list[dict]:
         """Active fighters whose current weight is within the division's limits."""

@@ -261,3 +261,24 @@ def delete_ranking(conn: sqlite3.Connection, ranking_id: int) -> None:
     cursor = conn.execute("DELETE FROM rankings WHERE ranking_id = ?", (ranking_id,))
     if cursor.rowcount == 0:
         raise ValueError(f"Ranking #{ranking_id} does not exist.")
+
+
+def division_standing(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int) -> dict:
+    """Where a fighter stands in a division's LATEST ranking snapshot (the same rule as the pre-fight
+    profile): `{rank (1-10 or None), is_champion, ranking_id (None = no ranking yet), month_label}`."""
+    header = conn.execute(
+        "SELECT ranking_id, champion_fighter_id, game_year, game_month FROM rankings WHERE weight_class_id = ? "
+        "ORDER BY game_year DESC, game_month DESC LIMIT 1",
+        (weight_class_id,),
+    ).fetchone()
+    if header is None:
+        return {"rank": None, "is_champion": False, "ranking_id": None, "month_label": ""}
+    entry = conn.execute(
+        "SELECT rank FROM ranking_entries WHERE ranking_id = ? AND fighter_id = ?", (header["ranking_id"], fighter_id)
+    ).fetchone()
+    return {
+        "rank": entry["rank"] if entry else None,
+        "is_champion": header["champion_fighter_id"] == fighter_id,
+        "ranking_id": header["ranking_id"],
+        "month_label": date(header["game_year"], header["game_month"], 1).strftime("%B %Y"),
+    }

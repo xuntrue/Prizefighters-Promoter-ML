@@ -35,10 +35,13 @@ def scheduling_status(today: date) -> tuple[bool, str]:
     return True, f"Scheduling is open ({today.strftime('%A %d %B %Y')})."
 
 def eligible_fighters(conn: sqlite3.Connection, weight_class_id: int) -> list[dict]:
-    """Active fighters in a division, with their record, for picking a corner."""
+    """Active fighters in a division, with their record, for picking a corner. `booked_bout_date` is the date of
+    a bout they already have that isn't completed (None = free to book: one bout at a time)."""
     rows = conn.execute(
         """
-        SELECT f.fighter_id, f.first_name, f.last_name, f.nickname, f.nickname_placement, f.birthdate,
+        SELECT f.fighter_id, f.first_name, f.last_name, f.nickname, f.nickname_placement, f.birthdate, f.country,
+               (SELECT MIN(b.bout_date) FROM bouts b WHERE b.status <> 'completed'
+                  AND f.fighter_id IN (b.red_fighter_id, b.blue_fighter_id)) AS booked_bout_date,
                COALESCE(r.wins, 0) AS wins, COALESCE(r.ko_wins, 0) AS ko_wins,
                COALESCE(r.losses, 0) AS losses, COALESCE(r.draws, 0) AS draws
         FROM fighters f
@@ -149,15 +152,16 @@ def schedule_bout(conn: sqlite3.Connection, bout: NewBout, today: date) -> int:
         if not title["allowed"]:
             errors.append(f"This can't be a championship bout: {title['reason']}")
 
-    if not errors:  # a fighter can't be booked twice on the same date
+    if not errors:  # one bout at a time: a fighter with a bout not yet completed can't be booked again
         for corner, fighter_id in (("Red", bout.red_fighter_id), ("Blue", bout.blue_fighter_id)):
             clash = conn.execute(
-                "SELECT bout_id FROM bouts WHERE status <> 'completed' AND bout_date = ? "
-                "AND (red_fighter_id = ? OR blue_fighter_id = ?)",
-                (bout.bout_date.isoformat(), fighter_id, fighter_id),
+                "SELECT bout_id, bout_date FROM bouts WHERE status <> 'completed' "
+                "AND (red_fighter_id = ? OR blue_fighter_id = ?) ORDER BY bout_date LIMIT 1",
+                (fighter_id, fighter_id),
             ).fetchone()
             if clash:
-                errors.append(f"{labels[corner]} already has bout #{clash['bout_id']} on {bout.bout_date.isoformat()}.")
+                errors.append(f"{labels[corner]} is already booked: bout #{clash['bout_id']} on {clash['bout_date']} "
+                              f"must be completed (or cancelled) before another bout can be scheduled.")
 
     if errors:
         raise ValueError("\n".join(errors))

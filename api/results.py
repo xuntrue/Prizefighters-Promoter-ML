@@ -418,3 +418,30 @@ def result_cards(conn: sqlite3.Connection) -> list[dict]:
         """
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def recent_results(conn: sqlite3.Connection, fighter_id: int, limit: int = 3) -> list[dict]:
+    """A fighter's last `limit` recorded results, newest first: `bout_id, bout_date, outcome` ('W', 'L' or 'D'),
+    `method, draw_type, end_round, scheduled_rounds, opponent_id, opponent_name, opponent_country`. Only bouts whose result was
+    recorded in the tracker count (fights from before results were recorded aren't known one by one)."""
+    rows = conn.execute(
+        """
+        SELECT b.bout_id, b.bout_date, b.scheduled_rounds, r.method, r.draw_type, r.end_round, r.winner_fighter_id,
+               o.fighter_id AS opponent_id, o.first_name || ' ' || o.last_name AS opponent_name,
+               o.country AS opponent_country
+        FROM bout_results r
+        JOIN bouts b ON b.bout_id = r.bout_id
+        JOIN fighters o ON o.fighter_id = CASE WHEN b.red_fighter_id = ? THEN b.blue_fighter_id ELSE b.red_fighter_id END
+        WHERE ? IN (b.red_fighter_id, b.blue_fighter_id)
+        ORDER BY b.bout_date DESC, b.bout_id DESC
+        LIMIT ?
+        """,
+        (fighter_id, fighter_id, limit),
+    ).fetchall()
+    result = []
+    for row in rows:
+        entry = dict(row)
+        winner = entry.pop("winner_fighter_id")
+        entry["outcome"] = "D" if winner is None else ("W" if winner == fighter_id else "L")
+        result.append(entry)
+    return result

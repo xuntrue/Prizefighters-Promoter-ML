@@ -1,10 +1,14 @@
-"""Schedule Bouts tab: pick a division, two fighters, a Saturday and the scheduled rounds."""
+"""Schedule Bouts tab: pick a division, two fighters, a Saturday and the scheduled rounds.
+
+Under the two corners: their stats side by side, then each fighter's last RECENT_BOUTS recorded results
+(W/L/D, method, opponent with flag, date) to help matchmaking.
+"""
 
 from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -34,13 +38,17 @@ from api.PrizeFighterAPI import (
     format_fighter_name,
 )
 from ui.dialogs import confirm_warning
+from ui.widgets import FlagIcons
 
 BOUT_DATE_CHOICES = 26   # how many upcoming Saturdays the date list offers
 DEFAULT_ROUNDS = 10
 STATUS_ROLE = int(Qt.ItemDataRole.UserRole) + 1   # extra item data: the bout's status
 EMPTY = "\u2014"
 RED_COLOR, BLUE_COLOR = "#d32f2f", "#1976d2"
-COMPARE_ROWS = ("age", "wins", "kos", "losses", "draws")   # the rows compared under the two corners
+COMPARE_ROWS = ("age", "record", "rank")                  # the rows compared under the two corners
+WINS_COLOUR, LOSSES_COLOUR, DRAWS_COLOUR, CHAMPION_COLOUR = "#2e7d32", "#d32f2f", "#1976d2", "#c9a227"
+RECENT_BOUTS = 3                                            # how many recent results each corner shows
+OUTCOME_COLOURS = {"W": "#2e7d32", "L": "#d32f2f", "D": None}
 
 
 class ScheduleBoutsTab(QWidget):
@@ -49,6 +57,7 @@ class ScheduleBoutsTab(QWidget):
         self.api = api
         self._eligible: list[dict] = []          # active fighters in the chosen division
         self._rounds_before_title: int | None = None
+        self._flag = FlagIcons(api)
 
         layout = QHBoxLayout(self)
         layout.addWidget(self._build_form_panel(), 1)
@@ -89,14 +98,14 @@ class ScheduleBoutsTab(QWidget):
         form.addRow("Scheduled rounds", self.rounds)
         form_layout.addLayout(form)
 
-        # --- the two corners side by side, with their stats underneath ---
-        form_layout.addLayout(self._build_corners_grid())
-
         self.championship = QCheckBox("Championship bout")
         self.title_info = QLabel("")
         self.title_info.setWordWrap(True)
         form_layout.addWidget(self.championship)
         form_layout.addWidget(self.title_info)
+
+        # --- the two corners side by side, with their stats and recent results underneath ---
+        form_layout.addLayout(self._build_corners_grid())
 
         buttons = QHBoxLayout()
         self.clear_button = QPushButton("Clear")
@@ -133,20 +142,39 @@ class ScheduleBoutsTab(QWidget):
         grid.addWidget(blue_heading, 0, 1)
         grid.addWidget(self.red, 1, 0)
         grid.addWidget(self.blue, 1, 1)
+        self.booked_note = QLabel("")            # fighters left out because they already have a bout
+        self.booked_note.setWordWrap(True)
+        self.booked_note.setStyleSheet("color: #888;")
+        grid.addWidget(self.booked_note, 2, 0, 1, 2)
 
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.HLine)
         divider.setFrameShadow(QFrame.Shadow.Sunken)
-        grid.addWidget(divider, 2, 0, 1, 2)
+        grid.addWidget(divider, 3, 0, 1, 2)
 
         # one label per stat per corner, laid out so each stat sits on the same row for both fighters
         self._red_stats: dict[str, QLabel] = {}
         self._blue_stats: dict[str, QLabel] = {}
-        for row, key in enumerate(COMPARE_ROWS, start=3):
+        for row, key in enumerate(COMPARE_ROWS, start=4):
             for column, stats in enumerate((self._red_stats, self._blue_stats)):
                 label = QLabel()
+                label.setTextFormat(Qt.TextFormat.RichText)
                 stats[key] = label
                 grid.addWidget(label, row, column)
+
+        # each corner's last RECENT_BOUTS results, one line per bout, newest first
+        row = 4 + len(COMPARE_ROWS)
+        heading = QLabel(f"Last {RECENT_BOUTS} bouts")
+        heading.setStyleSheet("font-weight: bold; margin-top: 8px;")
+        grid.addWidget(heading, row, 0, 1, 2)
+        self._red_recent: list[QLabel] = []
+        self._blue_recent: list[QLabel] = []
+        for i in range(RECENT_BOUTS):
+            for column, lines in enumerate((self._red_recent, self._blue_recent)):
+                label = QLabel()
+                label.setTextFormat(Qt.TextFormat.RichText)
+                lines.append(label)
+                grid.addWidget(label, row + 1 + i, column)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         return grid
@@ -236,14 +264,15 @@ class ScheduleBoutsTab(QWidget):
         
 
     def _fill_corner(self, combo: QComboBox, keep_id: int | None, exclude_id: int | None) -> None:
-        """List the division's fighters, leaving out the one in the other corner."""
+        """List the division's fighters A-Z by the name shown, with their flags, leaving out the one in the
+        other corner."""
         combo.blockSignals(True)
         combo.clear()
-        for f in self._eligible:
-            if f["fighter_id"] == exclude_id:
+        for f in sorted(self._eligible, key=lambda f: self._display_name(f).casefold()):
+            if f["fighter_id"] == exclude_id or f.get("booked_bout_date"):   # one bout at a time
                 continue
             label = f"{self._display_name(f)}"  #{f['fighter_id']})"
-            combo.addItem(label, f["fighter_id"])
+            combo.addItem(self._flag(f.get("country")), label, f["fighter_id"])
         combo.setCurrentIndex(combo.findData(keep_id) if keep_id is not None else -1)
         combo.blockSignals(False)
 
@@ -259,6 +288,17 @@ class ScheduleBoutsTab(QWidget):
         self._fill_corner(self.blue, blue_id, red_id)
         self._update_comparison()
         self._update_championship()
+        self._update_booked_note()
+
+    def _update_booked_note(self) -> None:
+        """Fighters with a bout not yet completed aren't offered: say how many, and who."""
+        booked = [f for f in self._eligible if f.get("booked_bout_date")]
+        if booked:
+            names = ", ".join(f"{self._display_name(f)} ({date.fromisoformat(f['booked_bout_date']).strftime('%d %b')})"
+                              for f in sorted(booked, key=lambda f: f["booked_bout_date"]))
+            self.booked_note.setText(f"Already booked, so not listed ({len(booked)}): {names}.")
+        else:
+            self.booked_note.setText("")
 
     def _on_corner_changed(self, *_args) -> None:
         red_id, blue_id = self.red.currentData(), self.blue.currentData()
@@ -270,30 +310,61 @@ class ScheduleBoutsTab(QWidget):
     def _update_comparison(self) -> None:
         """Fill the stats under each corner for the chosen fighters (as of the in-game date)."""
         today = self.api.get_in_game_date()
+        class_id = self.weight_class.currentData()
         for combo, labels in ((self.red, self._red_stats), (self.blue, self._blue_stats)):
             fighter_id = combo.currentData()
             fighter = next((f for f in self._eligible if f["fighter_id"] == fighter_id), None)
-            texts = self._comparison_texts(comparison_stats(fighter, today) if fighter else None)
+            standing = self.api.get_division_standing(class_id, fighter_id) if fighter and class_id is not None else None
+            texts = self._comparison_texts(comparison_stats(fighter, today) if fighter else None, standing)
             for key, label in labels.items():
                 label.setText(texts[key])
+        for combo, lines in ((self.red, self._red_recent), (self.blue, self._blue_recent)):
+            fighter_id = combo.currentData()
+            recent = self.api.get_recent_results(fighter_id, RECENT_BOUTS) if fighter_id is not None else []
+            for i, label in enumerate(lines):
+                if i < len(recent):
+                    label.setText(self._recent_html(recent[i]))
+                elif i == 0 and fighter_id is not None:
+                    label.setText('<span style="color:#888;">No recorded bouts yet</span>')
+                else:
+                    label.setText("")
+
+    def _recent_html(self, bout: dict) -> str:
+        """'W  KO 7/12  vs [flag] Opponent  20 Jan 1990' (rounds lasted / scheduled; W green, L red, D plain)."""
+        outcome = bout["outcome"]
+        colour = OUTCOME_COLOURS[outcome]
+        letter = f'<b style="color:{colour};">{outcome}</b>' if colour else f"<b>{outcome}</b>"
+        method = (bout["draw_type"] or "decision") if bout["method"] == "DRAW" else bout["method"]
+        how = f"{method} {bout['end_round']}/{bout['scheduled_rounds']}"   # rounds lasted / scheduled
+        flag = self.api.get_flag_path(bout["opponent_country"]) if bout["opponent_country"] else None
+        img = f'<img src="{QUrl.fromLocalFile(str(flag)).toString()}" width="16" height="11"> ' if flag else ""
+        when = date.fromisoformat(bout["bout_date"]).strftime("%d %b %Y")
+        return (f'{letter}&nbsp;&nbsp;{how}&nbsp;&nbsp;vs {img}{bout["opponent_name"]}'
+                f'&nbsp;&nbsp;<span style="color:#888;">{when}</span>')
 
     @staticmethod
-    def _comparison_texts(stats: dict | None) -> dict[str, str]:
+    def _comparison_texts(stats: dict | None, standing: dict | None = None) -> dict[str, str]:
+        """Age; Record as Wins(KOs)-Losses-Draws (green, red, blue); Rank in the division's latest ranking
+        (#n, '-' if not ranked, 'Champion' in gold)."""
         if stats is None:
-            return {
-                "age": f"Age: {EMPTY}", "wins": f"Wins: {EMPTY}", "kos": f"Knockouts: {EMPTY}",
-                "losses": f"Losses: {EMPTY}", "draws": f"Draws: {EMPTY}",
-            }
+            return {"age": f"Age: {EMPTY}", "record": f"Record: {EMPTY}", "rank": f"Rank: {EMPTY}"}
 
         def plural(n: int, word: str) -> str:
             return f"{n} {word}{'' if n == 1 else 's'}"
 
+        record = (f'<span style="color:{WINS_COLOUR};">{stats["wins"]}({stats["ko_wins"]})</span>-'
+                  f'<span style="color:{LOSSES_COLOUR};">{stats["losses"]}</span>-'
+                  f'<span style="color:{DRAWS_COLOUR};">{stats["draws"]}</span>')
+        if standing and standing["is_champion"]:
+            rank = f'<b style="color:{CHAMPION_COLOUR};">Champion</b>'
+        elif standing and standing["rank"] is not None:
+            rank = f"#{standing['rank']}"
+        else:
+            rank = "-"
         return {
             "age": f"Age: {plural(stats['age_years'], 'year')}, {plural(stats['age_months'], 'month')}",
-            "wins": f"Wins: {stats['wins']}",
-            "kos": f"Knockouts: {stats['ko_wins']} ({stats['ko_pct']}%)",
-            "losses": f"Losses: {stats['losses']}",
-            "draws": f"Draws: {stats['draws']}",
+            "record": f"Record: {record}",
+            "rank": f"Rank: {rank}",
         }
 
     def _update_championship(self) -> None:

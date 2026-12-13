@@ -273,7 +273,7 @@ A bout moves through four stages, stored in `bouts.status`: **`scheduled`** (two
 - `bout_date` is a **Saturday** of a non-skipped week and after today;
 - `scheduled_rounds` is one of `ROUND_OPTIONS` = 3, 4, 6, 8, 10, 12;
 - for a title bout: 12 rounds, and `get_championship_status` allows it (belt vacant or champion among the two; no other non-completed title bout in that division);
-- neither fighter already has a non-completed bout on the same date (a fighter may have several pending bouts on different dates).
+- **one bout at a time**: neither fighter may already have a bout that isn't completed (scheduled, evented or meta), on any date; cancel or complete it first.
 
 The red/blue corner is stored and matters (real-life bias toward the red corner). `cancel_bout` only works while the bout is `scheduled`.
 
@@ -349,6 +349,7 @@ One snapshot per **division per game month**, recorded on a Monday or Friday, li
 | Method | What it does |
 |---|---|
 | `get_ranking_overview() -> dict` | Can rankings be recorded today (Monday/Friday), for which game month, and which divisions are already done. |
+| `get_division_standing(weight_class_id: int, fighter_id: int) -> dict` | A fighter's place in the division's latest ranking: `{rank (or None), is_champion, ranking_id (None = none yet), month_label}` (same rule as the pre-fight profile). |
 | `get_ranking_eligible_fighters(weight_class_id: int) -> list[dict]` | Active fighters whose CURRENT weight is within the division's limits (who may be ranked there). |
 | `get_previous_ranking(weight_class_id: int) -> dict \| None` | The division's most recent snapshot, to copy forward; entries are flagged `is_active` and `in_division`. |
 | `record_ranking(weight_class_id: int, fighter_ids: list[int]) -> int` | Save a division's ranking (best first, 1-10 fighters) for the current game month; returns `ranking_id`. |
@@ -529,6 +530,7 @@ A result is recorded **on the day of the bout only** (in-game date = `bout_date`
 | `get_results_status(card_date: date) -> tuple[bool, str]` | `(open, message)`: open only when the in-game date is the card date. |
 | `validate_bout_result(bout_id: int, result: BoutResult) -> list[str]` | Every problem with a result, without saving (the day rule is checked only when saving). |
 | `record_bout_result(bout_id: int, result: BoutResult) -> None` | Save the result, update both records, complete the bout (one transaction). |
+| `get_recent_results(fighter_id: int, limit: int=3) -> list[dict]` | A fighter's last `limit` recorded results, newest first (W/L/D, method, opponent, date). Fights from before results were recorded aren't known one by one. |
 | `get_bout_result(bout_id: int) -> dict \| None` | The result row plus `scorecards`, `punches` and `aftermath` (lists of rows), or `None`. |
 
 ---
@@ -551,7 +553,7 @@ Every method returns plain dicts (or lists of them) with exactly these keys. Dat
 
 **Pending bout** (`get_pending_bouts`): `bout_id, status, bout_date, scheduled_rounds, is_championship (0/1), weight_class, red_fighter_id, blue_fighter_id, red_name, blue_name`.
 
-**Bout eligible for a corner** (`get_eligible_fighters`): `fighter_id, first_name, last_name, nickname (n), nickname_placement (n), birthdate, wins, ko_wins, losses, draws`.
+**Bout eligible for a corner** (`get_eligible_fighters`): `fighter_id, first_name, last_name, nickname (n), nickname_placement (n), birthdate, country, booked_bout_date (n: the date of a bout not yet completed; None = free to book), wins, ko_wins, losses, draws`. **Recent result** (`get_recent_results`): `bout_id, bout_date, outcome ('W'/'L'/'D'), method, draw_type (n), end_round, scheduled_rounds, opponent_id, opponent_name, opponent_country`.
 
 **Championship status**: `allowed, reason, champion_id (n), champion_name (n)`.
 
@@ -744,7 +746,7 @@ api = PrizefighterAPI(root)
 - `tests/test_skills.py`: 10 cases for skills: XP bar lengths and limits, trait rules, the indicator, round-tripping traits, the one-year window, refused and atomic saves, the database CHECKs, and upgrading from version 12 and from version 1. `python tests/test_skills.py`.
 - `tests/test_attributes.py`: 8 cases for attributes: the field lists, the half-step rule, the indicator, saving and history, the one-year window, refused and atomic saves, the database CHECK, and upgrading from version 13 and from version 1.
 - `tests/test_advance.py`: 6 cases for the Next day rules: a free week, rankings due, pre-fight data on the Friday, results on the Saturday, the skipped fifth-Monday week into a new month, an invalid stored date (and Settings staying unchecked).
-- `tests/test_results.py`: 17 cases for results: the card verdict (UD/SD/MD wins and draws), draws needing their kind (also simulated), the upgrade from version 17 working out earlier draws, stoppage times, punch types = head + body (per round, in totals, counters excluded), each recording mode, KO in round 3 and round 1, every validation rule, fight night only, records and retiring after a result, the database constraints, and upgrading from version 16 and from version 1.
+- `tests/test_results.py`: 18 cases for results (including a fighter's recent results, newest first): the card verdict (UD/SD/MD wins and draws), draws needing their kind (also simulated), the upgrade from version 17 working out earlier draws, stoppage times, punch types = head + body (per round, in totals, counters excluded), each recording mode, KO in round 3 and round 1, every validation rule, fight night only, records and retiring after a result, the database constraints, and upgrading from version 16 and from version 1.
 - `tests/test_bout_prefight.py`: 9 cases for linking: the first save, reuse across two bouts (bout 2 points at bout 1's unchanged rows), saving a bout again, one red section refusing everything, refusals, a cancelled bout, the database constraints, and upgrading from version 15 (with the back-fill) and from version 1.
 - `tests/test_profiles.py`: 11 cases for the profile (including debut career statistics): record, weight, reach, age in months, rank and champion from the latest ranking (including a change of champion), red cases, saving and the amber state, atomic saves, a cancelled bout, the database CHECKs, and upgrading from version 14 and from version 1.
 - `tests/ui_smoke_test.py` plus `tests/fake_qt/`: builds every tab against a throwaway tracker using a small stand-in for PySide6 (signals fire; labels, spin boxes, combo boxes, tables and message boxes behave like Qt; nothing is drawn). Run with `PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py` (PowerShell: `$env:PYTHONPATH="tests/fake_qt"; python tests/ui_smoke_test.py`). It then drives the pre-fight Tendencies section (slider and spin box stay in step, indicators, save, clear) the window's date corner (advance, blockers, opening the tab, following Settings), the Results tab (closed before fight night; SPECTATE grids following the result and keeping typed values; landed > thrown refused; TOTAL cards that disagree with a draw refused; SIMULATED; Clear asking first), the Profile section (champion, rank, debut, record colours), the Skills section (debut fighters, XP ranges, the level-10 and trait-level-5 locks, trait groups in order, save) and the Attributes section (0.5 start, snapping to halves, colour bands, save, clear). The bars are painted by hand, which the fake Qt cannot run. It catches wiring mistakes and wrong keys; only the real app shows how a window looks.

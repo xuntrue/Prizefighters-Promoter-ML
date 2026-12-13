@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` can
 
 from api import database                                            # noqa: E402
 from api.PrizeFighterAPI import (                                   # noqa: E402
-    Attributes, CareerStatistics, FighterRecord, NewBout, NewFighter, PrefightSheet, PrizefighterAPI, Skills, Tendencies,
+    Attributes, BoutResult, CareerStatistics, FighterRecord, NewBout, NewFighter, PrefightSheet, PrizefighterAPI, Skills, Tendencies,
 )
 from tests.helpers import World                                     # noqa: E402
 
@@ -106,8 +106,12 @@ def test_amber_sections_are_reused_by_the_next_bout():
     try:
         a, b, c = veteran(w, "Ann"), veteran(w, "Bo"), veteran(w, "Cy")
         week1, week2 = w.api.get_upcoming_bout_days(2)
-        bout1, bout2 = carded_bout(w, a, b, week1), carded_bout(w, a, c, week2)
+        bout1 = carded_bout(w, a, b, week1)
         w.api.save_bout_prefight(bout1, {a: SHEET, b: SHEET})
+        w.api.set_in_game_date(week1)                              # fight night: bout 1 gets its result...
+        w.api.record_bout_result(bout1, BoutResult("SIMULATED", a, "UD"))
+        w.api.set_in_game_date(date.fromordinal(week2.toordinal() - 5))   # ...so A can be booked again
+        bout2 = carded_bout(w, a, c, week2)
         rows_before = count(w, "tendencies")
         changed = replace(SHEET, attributes=replace(SHEET.attributes, stamina=8.0))
         result = w.api.save_bout_prefight(bout2, {a: changed, c: SHEET})
