@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from api.PrizeFighterAPI import MAX_P4P, PrizefighterAPI, format_fighter_name
 from ui.dialogs import confirm_warning
-from ui.widgets import make_table, record_text
+from ui.widgets import FlagIcons, make_table, rank_change_item, record_text
 
 class P4PRankingsTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -29,6 +29,8 @@ class P4PRankingsTab(QWidget):
         self._month_label = ""
         self._initialised_month: str | None = None   # month the working list was last started for
         self._active: list[dict] = []       # every active fighter (for the 'add' picker)
+        self._previous_ranks: dict[int, int] = {}   # fighter id -> rank in the previous P4P ranking (for Chg)
+        self._flag = FlagIcons(api)
 
         layout = QHBoxLayout(self)
         layout.addWidget(self._build_record_panel(), 1)
@@ -58,7 +60,7 @@ class P4PRankingsTab(QWidget):
         work.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.work_widget, 1)
 
-        self.working = make_table(["Rank", "Fighter", "Division", "Record", "Belts held"], stretch_column=1)
+        self.working = make_table(["Rank", "Chg", "Fighter", "Division", "Record", "Belts held"], stretch_column=2)
         work.addWidget(self.working, 1)
 
         move_row = QHBoxLayout()
@@ -115,7 +117,7 @@ class P4PRankingsTab(QWidget):
         outer.addWidget(self.detail_label)
 
         self.detail_table = make_table(
-            ["Rank", "Fighter", "Division then", "Record then", "Belts then"], stretch_column=1
+            ["Rank", "Chg", "Fighter", "Division then", "Record then", "Belts then"], stretch_column=2
         )
         outer.addWidget(self.detail_table, 2)
 
@@ -174,6 +176,8 @@ class P4PRankingsTab(QWidget):
         """Start from the previous P4P ranking (retired fighters are left out)."""
         self._order = []
         previous = self.api.get_previous_p4p()
+        # Chg compares with it (everyone is NEW without one)
+        self._previous_ranks = {e["fighter_id"]: e["rank"] for e in previous["entries"]} if previous else {}
         if previous is None:
             self.info_label.setText("No earlier P4P ranking: add fighters from the list below.")
         else:
@@ -195,22 +199,29 @@ class P4PRankingsTab(QWidget):
         for r, fighter_id in enumerate(self._order):
             f = self.api.get_fighter(fighter_id)
             name = format_fighter_name(f["first_name"], f["last_name"], f["nickname"], f["nickname_placement"])
-            cells = [
-                str(r + 1),
-                f"{name}  (#{fighter_id})",
-                f["weight_class"],   # the division they are in right now: this is what gets saved
-                record_text(f["wins"], f["ko_wins"], f["losses"], f["draws"]),
-                ", ".join(b["weight_class"] for b in self.api.get_belts_held(fighter_id)),
-            ]
-            for col, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                if col == 0:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.working.setItem(r, col, item)
+            self._fill_row(self.working, r, r + 1, self._previous_ranks.get(fighter_id), f"{name}  (#{fighter_id})",
+                           f["country"], [
+                               f["weight_class"],   # the division they are in right now: this is what gets saved
+                               record_text(f["wins"], f["ko_wins"], f["losses"], f["draws"]),
+                               ", ".join(b["weight_class"] for b in self.api.get_belts_held(fighter_id)),
+                           ])
         if select_row is not None and 0 <= select_row < len(self._order):
             self.working.selectRow(select_row)
         self.count_label.setText(f"{len(self._order)} of {MAX_P4P}")
         self._fill_add_combo()
+
+    def _fill_row(self, table, row: int, rank: int, previous_rank: int | None, name: str, country: str | None,
+                  rest: list[str]) -> None:
+        """Rank | Chg (against the previous P4P ranking) | flag + fighter | the remaining columns."""
+        rank_item = QTableWidgetItem(str(rank))
+        rank_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        table.setItem(row, 0, rank_item)
+        table.setItem(row, 1, rank_change_item(previous_rank, rank))
+        name_item = QTableWidgetItem(name)
+        name_item.setIcon(self._flag(country))
+        table.setItem(row, 2, name_item)
+        for col, text in enumerate(rest, start=3):
+            table.setItem(row, col, QTableWidgetItem(text))
 
     def _fill_add_combo(self) -> None:
         """Offer every active fighter who isn't ranked yet: P4P ignores weight."""
@@ -298,21 +309,21 @@ class P4PRankingsTab(QWidget):
         if ranking is None:
             self.detail_label.setText("Select a ranking above to see it.")
             return
-        self.detail_label.setText(f"Pound-for-pound, {ranking['month_label']}")
+        month = (ranking["game_year"], ranking["game_month"])
+        earlier = [h for h in self.api.get_p4p_rankings() if (h["game_year"], h["game_month"]) < month]
+        previous = self.api.get_p4p_ranking(earlier[0]["p4p_ranking_id"]) if earlier else None
+        previous_ranks = {e["fighter_id"]: e["rank"] for e in previous["entries"]} if previous else {}
+        self.detail_label.setText(f"Pound-for-pound, {ranking['month_label']}"
+                                  + (f"  (Chg: against {previous['month_label']})" if previous else "  (Chg: no earlier ranking)"))
         self.detail_table.setRowCount(len(ranking["entries"]))
         for r, e in enumerate(ranking["entries"]):
-            cells = [
-                str(e["rank"]),
-                f"{e['fighter_name']}",  #(#{e['fighter_id']})",
-                e["weight_class_name"],
-                record_text(e["wins"], e["ko_wins"], e["losses"], e["draws"]),
-                ", ".join(e["belts"]),
-            ]
-            for col, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                if col == 0:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.detail_table.setItem(r, col, item)
+            fighter = self.api.get_fighter(e["fighter_id"])
+            self._fill_row(self.detail_table, r, e["rank"], previous_ranks.get(e["fighter_id"]), e["fighter_name"],
+                           fighter["country"] if fighter else None, [
+                               e["weight_class_name"],
+                               record_text(e["wins"], e["ko_wins"], e["losses"], e["draws"]),
+                               ", ".join(e["belts"]),
+                           ])
 
     def _delete_ranking(self) -> None:
         ranking_id = self._selected_ranking_id()

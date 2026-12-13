@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from api.PrizeFighterAPI import MAX_RANKED, PrizefighterAPI, format_fighter_name
 from ui.dialogs import confirm_warning
-from ui.widgets import make_table as _make_table, record_text as _record_text
+from ui.widgets import FlagIcons, make_table as _make_table, rank_change_item, record_text as _record_text
 
 class RankingsTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -34,6 +34,8 @@ class RankingsTab(QWidget):
         self._month_label = ""
         self._limits: dict[int, dict] = {}        # division id -> weight limits
         self._eligible: list[dict] = []           # fighters within the chosen division's weight limits
+        self._previous_ranks: dict[int, int] = {} # fighter id -> rank in the division's previous ranking (for Chg)
+        self._flag = FlagIcons(api)
 
         layout = QHBoxLayout(self)
         layout.addWidget(self._build_record_panel(), 1)
@@ -74,7 +76,7 @@ class RankingsTab(QWidget):
         work.setContentsMargins(0, 0, 0, 0)
         form_layout.addWidget(self.work_widget, 1)
 
-        self.working = _make_table(["Rank", "Fighter", "Record", "Belts held"], stretch_column=1)
+        self.working = _make_table(["Rank", "Chg", "Fighter", "Record", "Belts held"], stretch_column=2)
         work.addWidget(self.working, 1)
 
         move_row = QHBoxLayout()
@@ -136,7 +138,7 @@ class RankingsTab(QWidget):
         self.detail_label.setStyleSheet("font-weight: bold;")
         outer.addWidget(self.detail_label)
 
-        self.detail_table = _make_table(["Rank", "Fighter", "Record then", "Belts then"], stretch_column=1)
+        self.detail_table = _make_table(["Rank", "Chg", "Fighter", "Record then", "Belts then"], stretch_column=2)
         self.detail_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         outer.addWidget(self.detail_table, 1)
 
@@ -227,9 +229,12 @@ class RankingsTab(QWidget):
         """Start from the division's previous ranking (retired fighters are left out)."""
         class_id = self.division.currentData()
         self._order = []
+        self._previous_ranks = {}
         note = ""
         if class_id is not None and not self._recorded.get(class_id):
             previous = self.api.get_previous_ranking(class_id)
+            if previous is not None:              # Chg compares with it (everyone is NEW without one)
+                self._previous_ranks = {e["fighter_id"]: e["rank"] for e in previous["entries"]}
             if previous is None:
                 note = "No earlier ranking for this division: add fighters from the list below."
             else:
@@ -257,21 +262,25 @@ class RankingsTab(QWidget):
             #name = format_fighter_name(f["first_name"], f["last_name"], f["nickname"], f["nickname_placement"])
             name = f"{f["first_name"]} {f["last_name"]}"
             belts = ", ".join(b["weight_class"] for b in self.api.get_belts_held(fighter_id))
-            cells = [
-                str(r + 1),
-                f"{name}",  #(#{fighter_id})",
-                _record_text(f["wins"], f["ko_wins"], f["losses"], f["draws"]),
-                belts,
-            ]
-            for col, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                if col == 0:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.working.setItem(r, col, item)
+            self._fill_row(self.working, r, r + 1, self._previous_ranks.get(fighter_id), name, f["country"],
+                           [_record_text(f["wins"], f["ko_wins"], f["losses"], f["draws"]), belts])
         if select_row is not None and 0 <= select_row < len(self._order):
             self.working.selectRow(select_row)
         self.count_label.setText(f"{len(self._order)} of {MAX_RANKED}")
         self._fill_add_combo()
+
+    def _fill_row(self, table, row: int, rank: int, previous_rank: int | None, name: str, country: str | None,
+                  rest: list[str]) -> None:
+        """Rank | Chg (against the previous ranking) | flag + fighter | the remaining columns."""
+        rank_item = QTableWidgetItem(str(rank))
+        rank_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        table.setItem(row, 0, rank_item)
+        table.setItem(row, 1, rank_change_item(previous_rank, rank))
+        name_item = QTableWidgetItem(name)
+        name_item.setIcon(self._flag(country))
+        table.setItem(row, 2, name_item)
+        for col, text in enumerate(rest, start=3):
+            table.setItem(row, col, QTableWidgetItem(text))
 
     def _fill_add_combo(self) -> None:
         """ Offer the fighters within this division's weight limits who aren't ranked yet """
@@ -381,23 +390,25 @@ class RankingsTab(QWidget):
         if ranking is None:
             self.detail_label.setText("Select a ranking above to see it.")
             return
+        previous = self._ranking_before(ranking)
+        previous_ranks = {e["fighter_id"]: e["rank"] for e in previous["entries"]} if previous else {}
         self.detail_label.setText(
             f"{ranking['weight_class_name']}, {ranking['month_label']} - champion: "
             f"{ranking['champion_name'] or 'vacant'}"
+            + (f"  (Chg: against {previous['month_label']})" if previous else "  (Chg: no earlier ranking)")
         )
         self.detail_table.setRowCount(len(ranking["entries"]))
         for r, e in enumerate(ranking["entries"]):
-            cells = [
-                str(e["rank"]),
-                f"{e['fighter_name']}",  #(#{e['fighter_id']})",
-                _record_text(e["wins"], e["ko_wins"], e["losses"], e["draws"]),
-                ", ".join(e["belts"]),
-            ]
-            for col, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                if col == 0:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.detail_table.setItem(r, col, item)
+            fighter = self.api.get_fighter(e["fighter_id"])
+            self._fill_row(self.detail_table, r, e["rank"], previous_ranks.get(e["fighter_id"]), e["fighter_name"],
+                           fighter["country"] if fighter else None,
+                           [_record_text(e["wins"], e["ko_wins"], e["losses"], e["draws"]), ", ".join(e["belts"])])
+
+    def _ranking_before(self, ranking: dict) -> dict | None:
+        """The same division's latest ranking from an earlier game month, or None."""
+        month = (ranking["game_year"], ranking["game_month"])
+        earlier = [h for h in self.api.get_rankings(ranking["weight_class_id"]) if (h["game_year"], h["game_month"]) < month]
+        return self.api.get_ranking(earlier[0]["ranking_id"]) if earlier else None
 
     def _delete_ranking(self) -> None:
         ranking_id = self._selected_ranking_id()

@@ -3,6 +3,8 @@ from datetime import date
 
 import calendar
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -10,6 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QSpinBox,
     QTableWidget,
+    QTableWidgetItem,
     QWidget
 )
 
@@ -26,6 +29,48 @@ def make_table(headers: list[str], stretch_column: int) -> QTableWidget:
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
     table.horizontalHeader().setSectionResizeMode(stretch_column, QHeaderView.ResizeMode.Stretch)
     return table
+
+# --- rankings: flags and the change column ----------------------------------------------------
+RANK_UP_COLOUR, RANK_DOWN_COLOUR = "#2e7d32", "#d32f2f"
+
+
+def rank_change(previous_rank: int | None, rank: int) -> tuple[str, str | None]:
+    """The 'Chg' cell: (text, colour). Up: '▲3' green; down: '▼2' red; not in the previous ranking: 'NEW'
+    green; same place: '-' (default colour). A display aid only: never saved."""
+    if previous_rank is None:
+        return "NEW", RANK_UP_COLOUR
+    delta = previous_rank - rank                # a smaller rank number is better
+    if delta > 0:
+        return f"▲{delta}", RANK_UP_COLOUR
+    if delta < 0:
+        return f"▼{-delta}", RANK_DOWN_COLOUR
+    return "-", None
+
+
+def rank_change_item(previous_rank: int | None, rank: int) -> QTableWidgetItem:
+    text, colour = rank_change(previous_rank, rank)
+    item = QTableWidgetItem(text)
+    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+    if colour:
+        item.setForeground(QBrush(QColor(colour)))
+    return item
+
+
+class FlagIcons:
+    """Country flag icons (data/country_flags/<A2>.png), loaded once per country. Missing flag: no icon."""
+
+    def __init__(self, api) -> None:
+        self._api = api
+        self._icons: dict[str, QIcon] = {}
+
+    def __call__(self, country: str | None) -> QIcon:
+        if not country:
+            return QIcon()
+        if country not in self._icons:
+            path = self._api.get_flag_path(country)
+            self._icons[country] = QIcon(str(path)) if path else QIcon()
+        return self._icons[country]
+
 
 def record_text(wins: int | None, ko_wins: int | None, losses: int | None, draws: int | None) -> str:
     """Boxing-style record with knockouts, e.g. '12-1-0 (9 KO)'."""

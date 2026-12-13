@@ -62,6 +62,7 @@ def main() -> int:
         check_prefight_attributes(window.pages["Pre-fight Data"], api, prelim)
         check_results(window.pages["Results"], api, saturday, (main_bout, under, prelim))
         check_date_corner(window, api)
+        check_rank_change()
         return 0
     finally:
         world.close()
@@ -106,6 +107,14 @@ def check_prefight_tendencies(tab, api, bout_id: int) -> None:
     tab.clear_button.click()                                       # Clear puts the loaded record back
     assert red["speed_power"].value() == 50 and tab.red_indicators["Tendencies"].state == "amber"
     print("OK: pre-fight Tendencies: Clear goes back to the loaded record (amber).")
+
+
+def check_rank_change() -> None:
+    """The rankings' Chg column: up green, down red, new green, same '-'."""
+    from ui.widgets import RANK_DOWN_COLOUR, RANK_UP_COLOUR, rank_change
+    assert rank_change(5, 2) == ("▲3", RANK_UP_COLOUR) and rank_change(1, 4) == ("▼3", RANK_DOWN_COLOUR)
+    assert rank_change(None, 7) == ("NEW", RANK_UP_COLOUR) and rank_change(6, 6) == ("-", None)
+    print("OK: rankings Chg: ▲ up, ▼ down, NEW, '-' unchanged.")
 
 
 def check_date_corner(window, api) -> None:
