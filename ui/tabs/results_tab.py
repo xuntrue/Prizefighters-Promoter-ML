@@ -81,11 +81,15 @@ _TENDENCY_LABELS = {name: f"{a} vs {b}" for name, a, b, _group in TENDENCY_PAIRS
 
 
 def _spin(low: int, high: int, value: int, width: int = 58) -> QSpinBox:
+    """A spin box that never shrinks below what its largest number needs in the CURRENT font (Windows at 150%
+    needs more than the bare `width`). Wide grids (e.g. 12 rounds of punches) then scroll sideways instead
+    of squeezing the boxes until the numbers are cut off."""
     spin = QSpinBox()
     spin.setRange(low, high)
     spin.setValue(value)
-    spin.setMinimumWidth(width)
     spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+    hint = spin.sizeHint().width()
+    spin.setMinimumWidth(max(width, hint) if isinstance(hint, int) else width)
     return spin
 
 
@@ -232,7 +236,8 @@ class ResultsTab(QWidget):
         self.punch_tabs = QTabWidget()          # one sub-page per fighter
         self.red_punch_area, self.blue_punch_area = QScrollArea(), QScrollArea()
         for area in (self.red_punch_area, self.blue_punch_area):
-            area.setWidgetResizable(True)
+            area.setWidgetResizable(True)        # fills the page when it fits ...
+            area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)   # ... scrolls sideways when not
         self.punch_tabs.addTab(self.red_punch_area, "Red corner")
         self.punch_tabs.addTab(self.blue_punch_area, "Blue corner")
         layout.addWidget(self.punch_tabs, 1)
