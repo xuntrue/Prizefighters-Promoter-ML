@@ -36,6 +36,10 @@ from api.PrizeFighterAPI import (
     format_fighter_name,
 )
 
+# False: every new fighter signs as a debut fighter (record 0-0-0) and the
+# record inputs are hidden. True: the record inputs come back.
+ADD_RECORD = False
+
 EMPTY = "\u2014"  # em dash, shown for unfilled preview fields
 FLAG_SIZE = QSize(128, 86)
 DEFAULT_AGE_FOR_BIRTH_YEAR = 25
@@ -113,13 +117,6 @@ class AddFightersTab(QWidget):
         self.style = QComboBox()
         self.style.addItems(STYLES)
 
-        self.wins = QSpinBox()
-        self.ko_wins = QSpinBox()
-        self.losses = QSpinBox()
-        self.draws = QSpinBox()
-        for spin in (self.wins, self.ko_wins, self.losses, self.draws):
-            spin.setRange(0, RECORD_SPIN_MAX)
-
         form.addRow("First name *", self.first_name)
         form.addRow("Last name *", self.last_name)
         form.addRow("Nickname", self.nickname)
@@ -132,7 +129,33 @@ class AddFightersTab(QWidget):
         form.addRow("Stance *", self.stance)
         form.addRow("Style *", self.style)
 
-        # Professional record: spacer, heading, then a 2x2 grid
+        if ADD_RECORD:
+            self._build_record_inputs(form)
+
+        buttons = QHBoxLayout()
+        self.clear_button = QPushButton("Clear")
+        self.sign_button = QPushButton("Sign fighter")
+        self.sign_button.setDefault(True)
+        buttons.addStretch()
+        buttons.addWidget(self.clear_button)
+        buttons.addWidget(self.sign_button)
+        outer.addLayout(buttons)
+
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
+        outer.addWidget(self.status_label)
+        outer.addStretch()
+        return box
+
+    def _build_record_inputs(self, form: QFormLayout) -> None:
+        """Professional record: spacer, heading, then a 2x2 grid (only when ADD_RECORD)."""
+        self.wins = QSpinBox()
+        self.ko_wins = QSpinBox()
+        self.losses = QSpinBox()
+        self.draws = QSpinBox()
+        for spin in self._record_spins():
+            spin.setRange(0, RECORD_SPIN_MAX)
+
         spacer = QWidget()
         spacer.setFixedHeight(12)
         form.addRow(spacer)
@@ -153,20 +176,22 @@ class AddFightersTab(QWidget):
         record_grid.setColumnStretch(3, 1)
         form.addRow(record_grid)
 
-        buttons = QHBoxLayout()
-        self.clear_button = QPushButton("Clear")
-        self.sign_button = QPushButton("Sign fighter")
-        self.sign_button.setDefault(True)
-        buttons.addStretch()
-        buttons.addWidget(self.clear_button)
-        buttons.addWidget(self.sign_button)
-        outer.addLayout(buttons)
+    def _record_spins(self) -> tuple[QSpinBox, ...]:
+        """The record spin boxes, or none when ADD_RECORD is off."""
+        if not ADD_RECORD:
+            return ()
+        return (self.wins, self.ko_wins, self.losses, self.draws)
 
-        self.status_label = QLabel("")
-        self.status_label.setWordWrap(True)
-        outer.addWidget(self.status_label)
-        outer.addStretch()
-        return box
+    def _record(self) -> FighterRecord:
+        """The record to sign with: all zeros (a debut fighter) unless ADD_RECORD is on."""
+        if not ADD_RECORD:
+            return FighterRecord()
+        return FighterRecord(
+            wins=self.wins.value(),
+            ko_wins=self.ko_wins.value(),
+            losses=self.losses.value(),
+            draws=self.draws.value(),
+        )
 
     # ------------------------------------------------------------------ #
     # Right side: in-game date + preview
@@ -225,14 +250,15 @@ class AddFightersTab(QWidget):
         self.birth_month.currentIndexChanged.connect(self._sync_day_range)
         self.birth_year.valueChanged.connect(self._sync_day_range)
         self.nickname.textChanged.connect(self._sync_placement_enabled)
-        self.wins.valueChanged.connect(self._sync_ko_range)
+        if ADD_RECORD:
+            self.wins.valueChanged.connect(self._sync_ko_range)
 
         for line_edit in (self.first_name, self.last_name, self.nickname, self.hometown):
             line_edit.textChanged.connect(self._update_preview)
         for combo in (self.placement, self.country, self.birth_month, self.stance, self.style):
             combo.currentIndexChanged.connect(self._update_preview)
         for spin in (self.birth_day, self.birth_year, self.weight, self.reach,
-                     self.wins, self.ko_wins, self.losses, self.draws):
+                     *self._record_spins()):
             spin.valueChanged.connect(self._update_preview)
 
         self.random_day_button.clicked.connect(self._random_day)
@@ -254,7 +280,8 @@ class AddFightersTab(QWidget):
         self.placement.setEnabled(bool(self.nickname.text().strip()))
 
     def _sync_ko_range(self) -> None:
-        self.ko_wins.setMaximum(self.wins.value())  # KO wins can never exceed wins
+        if ADD_RECORD:
+            self.ko_wins.setMaximum(self.wins.value())  # KO wins can never exceed wins
 
     def _sync_day_range(self) -> None:
         days = calendar.monthrange(self.birth_year.value(), self.birth_month.currentIndex() + 1)[1]
@@ -281,7 +308,7 @@ class AddFightersTab(QWidget):
         self.reach.setValue(69)
         self.stance.setCurrentIndex(0)
         self.style.setCurrentIndex(0)
-        for spin in (self.wins, self.ko_wins, self.losses, self.draws):
+        for spin in self._record_spins():
             spin.setValue(0)
         self._sync_ko_range()
         self._sync_day_range()
@@ -325,9 +352,11 @@ class AddFightersTab(QWidget):
         self.reach_label.setText(f"{self.reach.value()} in")
         self.stance_label.setText(self.stance.currentText())
         self.style_label.setText(self.style.currentText())
-        self.record_label.setText(
-            _format_record(self.wins.value(), self.ko_wins.value(), self.losses.value(), self.draws.value())
-        )
+        record = self._record()
+        text = _format_record(record.wins, record.ko_wins, record.losses, record.draws)
+        if not ADD_RECORD:
+            text += " \u2014 debut"
+        self.record_label.setText(text)
 
     def _show_flag(self, code: str | None) -> None:
         pixmap = QPixmap()
@@ -381,12 +410,7 @@ class AddFightersTab(QWidget):
             style=self.style.currentText(),
             nickname=nickname,
             nickname_placement=self.placement.currentText() if nickname else None,
-            record=FighterRecord(
-                wins=self.wins.value(),
-                ko_wins=self.ko_wins.value(),
-                losses=self.losses.value(),
-                draws=self.draws.value(),
-            ),
+            record=self._record(),
         )
         try:
             fighter_id = self.api.sign_fighter(fighter)
