@@ -3,6 +3,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 import logging
 import sys
 
+from analysis.run_analysis import run_analysis
 from api.PrizeFighterAPI import PrizefighterAPI
 from ui.main_window import MainWindow
 
@@ -22,4 +23,10 @@ def run_application() -> int:
     return app.exec()
 
 if __name__ == "__main__":
+    # Pick one, comment out the other
+
+    # the tracker (record data)
     sys.exit(run_application())
+
+    # print the analysis to the terminal 
+    #sys.exit(run_analysis())       

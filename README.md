@@ -52,6 +52,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 | Pre-fight profile (tale of the tape, per bout; append-only) | Done: read from the database and saved with the pre-fight data |
 | Bout -> pre-fight link (`bout_prefight`) | Done: every saved bout points at the exact rows it used per fighter (new or reused) |
 | Recording fight **results** (the `completed` stage) | Done: SPECTATE / TOTAL / SIMULATED, scorecards, punch statistics, aftermath; records updated. **Belts are not changed by results yet** (section 12) |
+| **Analysis** (`analysis/`, printed to the terminal, read-only) | Done: fighters signed, bout results, rankings vs fighters, pre-fight data, championship lineage. Chosen in `main.py` and `analysis/run_analysis.py` (section 3) |
 
 **The user's real database** has 104 fighters signed in earlier versions. Their career statistics were deliberately not back-filled, and some of their dates may not be valid game dates (the calendar rules came later). The code tolerates both.
 
@@ -60,7 +61,8 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 ## 3. Environment and commands
 
 - Python 3.10+ (the code uses `X | None` annotations; the user's tracebacks look like Python 3.13), PySide6, SQLite 3.24+ (upserts). Only PySide6 needs installing: `pip install PySide6`.
-- Run the program from the project folder: `python main.py`
+- Run the program from the project folder: `python main.py`. At the bottom of `main.py`, keep exactly one of the two lines: `sys.exit(run_application())` (the tracker, to record data) or `sys.exit(run_analysis())` (print the analysis).
+- **Analysis:** `analysis/run_analysis.py` lists the sub-analyses in `ANALYSES`; comment out the ones you don't want. Also runnable as `python -m analysis.run_analysis`; save a report with `python main.py > report.txt`. It reads `data/prizefighters.db` **read-only** and refuses a database at another schema version (open the tracker once to upgrade it first).
 - The `data/` folder (user-owned) holds `countries.csv`, `country_flags/<A2>.png`, `arenas.csv` and the generated `prizefighters.db`. Suggest `data/*.db` in `.gitignore`.
 - Tests (no PySide6, no display, never touch `data/`):
 
@@ -74,6 +76,7 @@ python tests/test_bout_prefight.py             # 9 cases: linking a bout to the 
 python tests/test_results.py                   # 20 cases: card verdicts, the three modes, every rule, records, upgrades
 python tests/test_advance.py                   # 6 cases: what blocks the Next day button
 python tests/test_post_bout.py                 # 7 cases: career statistics and tendencies written after a bout
+python tests/test_analysis.py                  # 9 cases: builds a small league, runs every analysis, read-only, empty DB
 PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refreshes every tab with a fake Qt
 # Windows PowerShell:  $env:PYTHONPATH = "tests/fake_qt"; python tests/ui_smoke_test.py
 ```
@@ -85,7 +88,13 @@ PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refres
 
 ```
 Prizefighters-Promoter-ML/
-├── main.py                  entry point: builds PrizefighterAPI, shows MainWindow (error dialog if startup fails)
+├── main.py                  entry point: run_application() (builds PrizefighterAPI, shows MainWindow) or run_analysis()
+├── analysis/                read-only analysis printed to the terminal
+│   ├── run_analysis.py      MASTER: ANALYSES lists the sub-analyses (comment lines out to skip them)
+│   ├── common.py            read-only connection + version check, shared queries (completed bouts, punch totals,
+│   │                        pre-fight sheets), small statistics (describe, "did the higher value win" edges)
+│   ├── formatter.py         printing: title, subtitle, note, histogram (optional %), table, distribution (pandas)
+│   └── fighters.py, results.py, rankings.py, prefight.py, lineage.py      one sub-analysis each, run(conn)
 ├── README.md                this file
 ├── api/                     everything except windows
 │   ├── documentation.md     API reference (read it before changing the API)
@@ -106,7 +115,7 @@ Prizefighters-Promoter-ML/
 │   ├── widgets.py           make_table, record_text, GameDatePicker (year/month/week/day -> valid game date)
 │   └── tabs/                add_fighters_tab, edit_fighters_tab, gyms_tab, schedule_bouts_tab, cards_tab,
 │                            prefight_data_tab, results_tab, rankings_tab, p4p_rankings_tab, settings_tab
-├── tests/                   helpers.py, test_arena_selector.py, test_tendencies.py, test_skills.py, test_attributes.py, test_profiles.py, test_bout_prefight.py, test_results.py, test_post_bout.py, test_advance.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
+├── tests/                   helpers.py, test_analysis.py, test_arena_selector.py, test_tendencies.py, test_skills.py, test_attributes.py, test_profiles.py, test_bout_prefight.py, test_results.py, test_post_bout.py, test_advance.py, ui_smoke_test.py, fake_qt/PySide6/ (stand-in)
 └── data/                    the user's files (not produced by the assistant)
 ```
 
@@ -118,6 +127,7 @@ Prizefighters-Promoter-ML/
 - **Facade layout:** methods are grouped under `# --- section ---` comments; inputs are frozen dataclasses (`NewFighter`, `FighterRecord`, `NewBout`, `CareerStatistics`, `NewGym`); outputs are plain dicts. `__all__` lists what the UI may import (constants and a few pure helpers too).
 - **Errors:** a broken rule raises `ValueError` with a user-ready message; several problems are collected and joined with newlines. Single lookups return `None` when nothing is found.
 - **Dates** are real `date` objects in Python and ISO `YYYY-MM-DD` text in SQLite and in returned dicts.
+- **Analysis is the one reader below the facade:** `analysis/` queries SQLite directly (ad-hoc joins the facade has no reason to offer) but only through a **read-only** connection (`common.connect`, `mode=ro`), so it can never write. It reuses the API's constants (punch fields, tendency pairs, traits) instead of copying them. Each sub-analysis is `run(conn)`, prints with `analysis/formatter.py`, and says so when there is no data yet; one failing analysis doesn't stop the others.
 - **Schema versioning:** `PRAGMA user_version`; the full schema (new databases) and `_migrate` (upgrades) share the same SQL constants so both give identical schemas.
 - **UI patterns** used by every tab: left/right panels; `make_table` for read-only selectable tables; each tab has `refresh()` (called when shown, must not wipe work in progress); a status/message label that sits *outside* any disabled container so it stays readable; searchable editable combo boxes for long fighter lists; `blockSignals` while refilling widgets; `QMessageBox.warning` for API errors.
 - **Style:** `from __future__ import annotations`, type hints, short module docstrings explaining the rules, comments for *why*.
@@ -277,7 +287,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 1. Move the bout `evented -> meta` after a pre-fight save (question 9). New pre-fight sections, if any, go into `save_prefight_data` so a save stays one transaction.
 2. **Title bouts and belts** (question 10): crown champions from title-bout results (`set_champion` exists but is unused), keep title lineage. Then: a way to correct or undo a result, and a view of recorded results. (Career statistics and tendencies are now written after each bout: see Results.)
 3. Belt event log (question 1), a retired-fighters view and a way to reinstate (`reinstate_fighter` exists, no UI).
-4. Analysis notebooks and the outcome-prediction model on the collected data.
+4. More analysis as data grows (the "edge" tables in `analysis/prefight.py` are a first look at model features), then the outcome-prediction model. Once results crown champions (step 2), `analysis/lineage.py` can drop its inference.
 
 ---
 

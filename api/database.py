@@ -772,7 +772,6 @@ def _check_columns(conn: sqlite3.Connection) -> None:
                 "A new field needs a migration step in api/database.py."
             )
 
-
 def initialize(db_path: Path) -> None:
     """Create the .db file, schema and seed rows if they do not exist yet."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
