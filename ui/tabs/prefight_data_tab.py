@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -68,6 +68,7 @@ ATTRIBUTES_SECTION = "Attributes"
 PROFILE_SECTION = "Profile"
 NO_TRAIT = "(none)"
 SAVE_HINT = "Save is available once none of the indicators is red."
+FRIDAY = 4  # date.weekday()
 CARD_PLACES = {"MAIN": "Main", "COMAIN": "Co-main", "UNDERCARD": "Undercard", "PRELIMINARY": "Prelim"}
 RED_COLOUR, BLUE_COLOUR = "#d32f2f", "#1976d2"
 
@@ -888,13 +889,19 @@ class PreFightDataTab(QWidget):
     # ------------------------------------------------------------------ #
     def refresh(self) -> None:
         today = self.api.get_in_game_date()
-        note = "" if today.weekday() == 4 else "  (Not a Friday: shown anyway for now.)"
-        self.banner.setText(
-            f"In-game date: {today.strftime('%A %d %B %Y')}. Pre-fight data is collected on the Friday "
-            f"before the bout.{note}"
-        )
+        fight_night = today + timedelta(days=1)
+        # Pre-fight data is recorded only on the Friday before a card: list just tomorrow's evented bouts.
+        evented = [b for b in self.api.get_prefight_bouts()   # card by card, in each card's running order
+                   if b["bout_date"] == fight_night.isoformat()]
+        if evented:
+            when = f"Pre-fight data for tomorrow's card ({fight_night.strftime('%A %d %B')})."
+        elif today.weekday() == FRIDAY:
+            when = "No evented bouts tomorrow, so there is no pre-fight data to record today."
+        else:
+            when = "Pre-fight data is recorded on the Friday before a card; come back then."
+        self.banner.setText(f"In-game date: {today.strftime('%A %d %B %Y')}. {when}")
+        self.bout_combo.setPlaceholderText("Select a bout" if evented else "No bouts to prepare today")
         keep = self.bout_combo.currentData()
-        evented = self.api.get_prefight_bouts()          # card by card, in each card's running order
         self._bouts = {b["bout_id"]: b for b in evented}
         self.bout_combo.blockSignals(True)
         self.bout_combo.clear()

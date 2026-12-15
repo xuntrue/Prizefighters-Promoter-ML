@@ -13,7 +13,7 @@ Run from the project folder (the fake must come first on PYTHONPATH):
 from __future__ import annotations
 
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` and `ui` can be imported
@@ -56,6 +56,7 @@ def main() -> int:
                 tab.refresh()
             names.append(name)
         print(f"OK: built and refreshed {len(names)} tabs: {', '.join(names)}")
+        check_prefight_only_tomorrow(window.pages["Pre-fight Data"], api, world, (main_bout, under, prelim))
         check_prefight_tendencies(window.pages["Pre-fight Data"], api, main_bout)
         check_prefight_profile(window.pages["Pre-fight Data"], api, main_bout)
         check_prefight_skills(window.pages["Pre-fight Data"], api, under)   # fighters with nothing saved yet
@@ -66,6 +67,23 @@ def main() -> int:
         return 0
     finally:
         world.close()
+
+
+def check_prefight_only_tomorrow(tab, api, world, card: tuple[int, int, int]) -> None:
+    """Only the Friday before a card lists bouts, and only that card's (not a later card's)."""
+    later_red, later_blue = (world.fighter("US") for _ in range(2))
+    next_saturday = world.saturday + timedelta(days=14)     # a card two weeks later
+    later = api.schedule_bout(NewBout(world.welterweight, later_red, later_blue, next_saturday, 4))
+    api.save_card(next_saturday, [(later, "MAIN")], 1, "Next week")
+    tab.refresh()                                            # Monday: nothing to prepare
+    assert tab.bout_combo.count() == 0, tab.bout_combo.count()
+    assert "Friday before a card" in tab.banner.text(), tab.banner.text()
+    api.set_in_game_date(world.saturday - timedelta(days=1))  # the Friday before the card
+    tab.refresh()
+    listed = [tab.bout_combo.itemData(i) for i in range(tab.bout_combo.count())]
+    assert listed == list(card), listed                      # running order, and not the later card's bout
+    assert "tomorrow's card" in tab.banner.text(), tab.banner.text()
+    print("OK: pre-fight lists only the next day's bouts (none on Monday, 3 on the Friday, not a later card's)")
 
 
 def check_prefight_tendencies(tab, api, bout_id: int) -> None:
@@ -127,7 +145,7 @@ def check_date_corner(window, api) -> None:
     window.advance_date()
     assert window.date_label.text() == "Fri 18 Dec 2026"   # Monday 14 -> Friday 18 (December already ranked)
     division = api.get_weight_class_for(147)["weight_class_id"]
-    a, b = (f["fighter_id"] for f in api.get_eligible_fighters(division)[:2])
+    a, b = [f["fighter_id"] for f in api.get_eligible_fighters(division) if not f.get("booked_bout_date")][:2]
     bout = api.schedule_bout(NewBout(division, a, b, date(2026, 12, 19), 4))
     api.save_card(date(2026, 12, 19), [(bout, "MAIN")], 1)
     window.refresh_date()
