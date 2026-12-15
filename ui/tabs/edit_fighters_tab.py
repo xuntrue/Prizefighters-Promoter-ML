@@ -42,16 +42,14 @@ from api.PrizeFighterAPI import (
 )
 
 # Set to False to hide the record fields and make this tab leave records untouched.
-EDIT_RECORD = True
+EDIT_RECORD = False
 
 from ui.dialogs import TypeToConfirmDialog, confirm_warning
 
 EMPTY = "\u2014"
 RECORD_SPIN_MAX = 999
 
-
 DATE_FORMAT = "%d %B %Y"
-
 
 class EditFightersTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:

@@ -291,6 +291,42 @@ def test_a_draw_is_a_decision_of_a_kind():
         w.close()
 
 
+def test_knockdowns_decide_the_round():
+    """A knockdown makes the round 10-8 for the other fighter on every card, two make it 10-7, equal numbers
+    cancel out. The stopped round of a KO isn't scored, so it isn't checked; neither is TOTAL mode."""
+    w = World()
+    try:
+        b = Bout(w)
+        good = spectate_ud(b)                                    # red wins every round 10-9 on every card
+
+        def with_down(knockdowns: dict, scores_r2=None):
+            rows = punches((b.red, b.blue), [1, 2, 3, 4], knockdowns=knockdowns)
+            cards_ = good.scorecards if scores_r2 is None else tuple(
+                ScoreCard(c.judge, c.round, *scores_r2) if c.round == 2 else c for c in good.scorecards)
+            return replace(good, punches=rows, scorecards=cards_)
+
+        found = problems(w, b, with_down({(b.red, 2): 1}))      # red down once in round 2, cards still 10-9 red
+        assert len(found) == 1 and "every judge must score it 10-8 to Azul" in found[0] and "judge 1 has 10-9" in found[0]
+        assert problems(w, b, with_down({(b.red, 2): 1}, (8, 10))) == []       # 30-27 + 8-10 = 38-37: still UD for red
+        assert problems(w, b, with_down({(b.blue, 2): 2}, (10, 9)))            # blue down twice: must be 10-7
+        assert problems(w, b, with_down({(b.blue, 2): 2}, (10, 7))) == []
+        assert problems(w, b, with_down({(b.red, 2): 1, (b.blue, 2): 2}, (10, 8))) == []   # 1 vs 2: 10-8 red
+        assert problems(w, b, with_down({(b.red, 2): 1, (b.blue, 2): 1})) == []            # equal: no rule (10-9 fine)
+
+        ko = BoutResult("SPECTATE", b.red, "KO", end_round=3, stoppage_time_cs=4000,
+                        scorecards=cards(2, [(10, 9)], [(10, 9)], [(10, 9)]),
+                        punches=punches((b.red, b.blue), [1, 2, 3], knockdowns={(b.blue, 3): 1}),
+                        aftermath=aftermath((b.red, b.blue)))
+        assert problems(w, b, ko) == []                          # the knockdown was in the stopped round 3
+        total = BoutResult("TOTAL", b.red, "UD",
+                           scorecards=(ScoreCard(1, None, 40, 36), ScoreCard(2, None, 40, 36), ScoreCard(3, None, 39, 37)),
+                           punches=punches((b.red, b.blue), [None], knockdowns={(b.blue, None): 1}),
+                           aftermath=aftermath((b.red, b.blue)))
+        assert problems(w, b, total) == []                       # totals: rounds unknown, not checked
+    finally:
+        w.close()
+
+
 def test_the_other_rules():
     """10-point must, landed <= thrown, prize money, the 3 knockdown rule, stoppage details, missing rounds."""
     w = World()

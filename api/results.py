@@ -4,6 +4,8 @@ A result can only be recorded on the day of the bout (the in-game date must equa
 for a bout that is on a card and not completed yet. Saving it, in one transaction:
 * stores the result, and (depending on the recording mode) the scorecards, punch statistics and aftermath;
 * updates both fighters' professional records (win/KO win/loss/draw);
+* writes each fighter's new career statistics and tendencies records from the bout (SPECTATE/TOTAL, when the
+  Friday pre-fight data is still the newest: see api/post_bout.py);
 * moves the bout to `completed`.
 
 Recording modes (how much of the bout the user saw):
@@ -31,6 +33,9 @@ Punch statistics: per fighter, for every round reached (stoppage round included)
 jab, cross, lead hook, rear hook, lead uppercut, rear uppercut, head, body and counter, plus how many
 times the fighter was knocked down. Landed never exceeds thrown (per round, so also in total). The six
 punch types add up to head + body, for landed and for thrown (per round, or the totals in TOTAL mode).
+Knockdowns decide a scored round (SPECTATE): if one fighter went down n more times than the other in a
+round, every judge must score it 10-(9-n) to the other fighter: 10-8 for one, 10-7 for two (equal numbers
+cancel out). A stopped round has no scores, so it is never checked; TOTAL mode can't be checked by round.
 "Knocked down" counts the times THIS fighter went down. A TKO by the 3 knockdown rule needs the loser
 down at least 3 times in the final round (in total, in TOTAL mode).
 
@@ -45,6 +50,8 @@ from datetime import date
 
 import re
 import sqlite3
+
+from . import post_bout
 
 RECORDING_MODES = ("SPECTATE", "TOTAL", "SIMULATED")
 WIN_METHODS = ("UD", "SD", "MD", "KO", "TKO")
@@ -190,6 +197,37 @@ def _bout(conn: sqlite3.Connection, bout_id: int) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def knockdown_score(red_down: int, blue_down: int) -> tuple[str, int, int] | None:
+    """The score knockdowns force on a round: ('red' or 'blue' = who scored them, red score, blue score), or
+    None if they cancel out. One net knockdown = 10-8, two = 10-7 (always 10 for the fighter who stayed up more)."""
+    net = blue_down - red_down                    # > 0: blue went down more, so the round is red's
+    if net == 0:
+        return None
+    loser_score = max(0, 9 - abs(net))
+    return ("red", 10, loser_score) if net > 0 else ("blue", loser_score, 10)
+
+
+def knockdown_score_errors(result: BoutResult, red_id: int, blue_id: int, red_name: str, blue_name: str) -> list[str]:
+    """Every scored round whose cards don't match what its knockdowns force (see knockdown_score)."""
+    errors = []
+    down = {(p.fighter_id, p.round): p.knockdowns for p in result.punches}
+    cards = {(c.judge, c.round): c for c in result.scorecards}
+    for rnd in sorted({c.round for c in result.scorecards if c.round is not None}):
+        forced = knockdown_score(down.get((red_id, rnd), 0), down.get((blue_id, rnd), 0))
+        if forced is None:
+            continue
+        side, red_score, blue_score = forced
+        wrong = [f"judge {j} has {cards[(j, rnd)].red}-{cards[(j, rnd)].blue}" for j in JUDGES
+                 if (cards[(j, rnd)].red, cards[(j, rnd)].blue) != (red_score, blue_score)]
+        if wrong:
+            red_d, blue_d = down.get((red_id, rnd), 0), down.get((blue_id, rnd), 0)
+            winner = red_name if side == "red" else blue_name
+            errors.append(f"Round {rnd}: {red_name} went down {red_d} time{'s' * (red_d != 1)} and {blue_name} "
+                          f"{blue_d}, so every judge must score it {max(red_score, blue_score)}-{min(red_score, blue_score)} "
+                          f"to {winner} ({red_name}-{blue_name} {red_score}-{blue_score}); " + ", ".join(wrong) + ".")
+    return errors
+
+
 def rounds_reached(result: BoutResult, scheduled_rounds: int) -> int:
     """The last round fought: the stoppage round, or the scheduled rounds for a decision."""
     return result.end_round if result.method in STOPPAGES and result.end_round else scheduled_rounds
@@ -306,6 +344,10 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
             if sum(p.knockdowns for p in last) < 3:
                 errors.append("The 3 knockdown rule needs the loser knocked down at least 3 times in the final round.")
 
+    # --- knockdowns decide the scorecards (SPECTATE: every scored round) ---
+    if not errors and mode == "SPECTATE":
+        errors += knockdown_score_errors(result, red_id, blue_id, bout["red_last_name"], bout["blue_last_name"])
+
     # --- aftermath ---
     if sorted(a.fighter_id for a in result.aftermath) != sorted(fighters):
         errors.append("Aftermath: give both fighters' prize money, fans, XP and tendency changes.")
@@ -324,8 +366,10 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Saving
 # --------------------------------------------------------------------------- #
-def record_result(conn: sqlite3.Connection, bout_id: int, result: BoutResult, today: date) -> None:
-    """Validate and save a result, update both records, complete the bout. One transaction (the caller's)."""
+def record_result(conn: sqlite3.Connection, bout_id: int, result: BoutResult, today: date) -> dict:
+    """Validate and save a result, update both records, write the post-bout career statistics and tendencies
+    (api/post_bout.py), complete the bout. One transaction (the caller's). Returns the post-bout summary:
+    `{career_statistics: {fighter_id: new id or skip reason}, tendencies: {...}}`."""
     bout = _bout(conn, bout_id)
     if bout is None:
         raise ValueError(f"Bout #{bout_id} does not exist.")
@@ -385,7 +429,9 @@ def record_result(conn: sqlite3.Connection, bout_id: int, result: BoutResult, to
         conn.execute("UPDATE records SET wins = wins + 1, ko_wins = ko_wins + ? WHERE fighter_id = ?",
                      (ko, result.winner_fighter_id))
         conn.execute("UPDATE records SET losses = losses + 1 WHERE fighter_id = ?", (loser,))
+    summary = post_bout.apply_post_bout_updates(conn, bout, result, today)
     conn.execute("UPDATE bouts SET status = 'completed' WHERE bout_id = ?", (bout_id,))
+    return summary
 
 
 # --------------------------------------------------------------------------- #

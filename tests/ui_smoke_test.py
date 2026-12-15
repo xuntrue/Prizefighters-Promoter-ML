@@ -180,6 +180,15 @@ def check_results(tab, api, saturday, bouts) -> None:
     tab.punch_spins[(red_id, 2, "head", "thrown")].setValue(45)
     assert tab.punch_note.text() == module.PUNCH_NOTE
     assert tab.punch_total_labels[(red_id, "jab")].text() == "30 / 45"
+    blue_id = tab.current_bout()["blue_fighter_id"]
+    tab.punch_spins[(blue_id, 1, "knockdowns", None)].setValue(1)                       # blue down in round 1
+    assert "R1 must be 10-8" in tab.score_note.text() and "judges 2, 3" in tab.score_note.text()   # judge 1 has 10-8
+    calls = len(QMessageBox.calls)
+    tab.save_button.click()
+    assert len(QMessageBox.calls) == calls + 1 and "Round 1:" in QMessageBox.calls[-1][2]
+    for judge in (2, 3):
+        tab.score_spins[(judge, 1, "blue")].setValue(8)
+    assert "Knockdowns" not in tab.score_note.text()
     tab.save_button.click()
     after = api.get_record_for_fighter(red_id)
     assert (after["wins"], after["ko_wins"]) == (before["wins"] + 1, before["ko_wins"] + 1)

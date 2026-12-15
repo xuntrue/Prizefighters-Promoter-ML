@@ -58,6 +58,7 @@ from .results import (
     decision_from_cards,
     describe_decision,
     format_stoppage_time,
+    knockdown_score,
     parse_stoppage_time,
 )
 from .skills import (
@@ -119,7 +120,7 @@ __all__ = [
     "FighterProfile", "ProfileBaseline", "format_age", "PrefightSheet",
     "BoutResult", "ScoreCard", "PunchStats", "Aftermath", "RECORDING_MODES", "WIN_METHODS", "DRAW", "DECISIONS",
     "STOPPAGES", "TKO_REASONS", "JUDGES", "PUNCH_FIELDS", "PUNCH_LABELS", "PUNCH_TYPES", "PUNCH_TARGETS", "AFTERMATH_TENDENCIES", "MAX_PRIZE_MONEY",
-    "ROUND_LENGTH_CS", "card_totals", "decision_from_cards", "describe_decision", "parse_stoppage_time", "format_stoppage_time",
+    "ROUND_LENGTH_CS", "card_totals", "decision_from_cards", "describe_decision", "parse_stoppage_time", "format_stoppage_time", "knockdown_score",
 ]
 
 logger = logging.getLogger(__name__)
@@ -544,11 +545,13 @@ class PrizefighterAPI:
                 return [f"Bout #{bout_id} does not exist."]
             return results.result_errors(bout, result)
 
-    def record_bout_result(self, bout_id: int, result: BoutResult) -> None:
-        """Save a bout's result (only on the day of the bout), update both fighters' records and mark the
-        bout `completed`, in one transaction. Raises ValueError listing every problem."""
+    def record_bout_result(self, bout_id: int, result: BoutResult) -> dict:
+        """Save a bout's result (only on the day of the bout), update both fighters' records, write their new
+        career statistics and tendencies records (SPECTATE/TOTAL, from the Friday pre-fight data) and mark the
+        bout `completed`, in one transaction. Raises ValueError listing every problem. Returns
+        `{career_statistics: {fighter_id: new id or skip reason}, tendencies: {...}}`."""
         with self._connect() as conn:
-            results.record_result(conn, bout_id, result, game_state.get_in_game_date(conn))
+            return results.record_result(conn, bout_id, result, game_state.get_in_game_date(conn))
 
     def get_recent_results(self, fighter_id: int, limit: int = 3) -> list[dict]:
         """A fighter's last `limit` recorded results, newest first: `bout_id, bout_date, outcome` (W/L/D),

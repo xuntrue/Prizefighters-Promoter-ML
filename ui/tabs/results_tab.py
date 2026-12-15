@@ -60,6 +60,7 @@ from api.PrizeFighterAPI import (
     decision_from_cards,
     describe_decision,
     format_stoppage_time,
+    knockdown_score,
     parse_stoppage_time,
 )
 from ui.dialogs import confirm_warning
@@ -651,7 +652,12 @@ class ResultsTab(QWidget):
                 colour, extra = (GOOD_COLOUR, "matches the result") if agrees else (BAD_COLOUR, "does NOT match the result")
             else:
                 colour, extra = "#666", "a stoppage doesn't need to match the cards"
-            self.score_note.setText(f"{shown}   →   the cards say {verdict} ({extra}).")
+            note = f"{shown}   →   the cards say {verdict} ({extra})."
+            knockdown_problems = self._knockdown_problems(bout)
+            if knockdown_problems:                 # knockdowns force a round's score (10-8, 10-7)
+                note += "\nKnockdowns: " + "  ".join(knockdown_problems)
+                colour = BAD_COLOUR
+            self.score_note.setText(note)
             self.score_note.setStyleSheet(f"color: {colour};")
         def total(fighter_id: int, name: str, kind: str | None) -> int:
             return sum(spin.value() for (f, _r, n, k), spin in self.punch_spins.items() if (f, n, k) == (fighter_id, name, kind))
@@ -682,6 +688,28 @@ class ResultsTab(QWidget):
         else:
             self.punch_note.setText(PUNCH_NOTE)
             self.punch_note.setStyleSheet("")
+
+    def _knockdown_problems(self, bout: dict) -> list[str]:
+        """SPECTATE: scored rounds whose cards don't match what the knockdowns force (the API checks it again)."""
+        if self.mode != "SPECTATE":
+            return []
+        red_id, blue_id = bout["red_fighter_id"], bout["blue_fighter_id"]
+        problems = []
+        for rnd in sorted({k[1] for k in self.score_spins if k[1] is not None}):
+            red_spin = self.punch_spins.get((red_id, rnd, "knockdowns", None))
+            blue_spin = self.punch_spins.get((blue_id, rnd, "knockdowns", None))
+            if red_spin is None or blue_spin is None:
+                continue
+            forced = knockdown_score(red_spin.value(), blue_spin.value())
+            if forced is None:
+                continue
+            _side, red_score, blue_score = forced
+            wrong = [j for j in JUDGES if (self.score_spins[(j, rnd, "red")].value(),
+                                           self.score_spins[(j, rnd, "blue")].value()) != (red_score, blue_score)]
+            if wrong:
+                problems.append(f"R{rnd} must be {red_score}-{blue_score} ({bout['red_last_name']}-{bout['blue_last_name']}) "
+                                f"on every card (judge{'s' * (len(wrong) > 1)} {', '.join(map(str, wrong))}).")
+        return problems
 
     # ------------------------------------------------------------------ #
     # Reading the form
@@ -771,13 +799,15 @@ class ResultsTab(QWidget):
         if not confirm_warning(
             self, "Save the result",
             f"Save: {self._describe(bout, result)}?",
-            f"Recorded as {result.mode}. Both fighters' records are updated and the bout is marked completed. "
-            "This can't be undone from here.",
+            f"Recorded as {result.mode}. Both fighters' records are updated and the bout is marked completed"
+            + ("." if result.mode == "SIMULATED" else
+               "; new career statistics and tendencies records are added from this bout where the Friday "
+               "pre-fight data is current.") + " This can't be undone from here.",
             confirm_label="Save result",
         ):
             return
         try:
-            self.api.record_bout_result(bout["bout_id"], result)
+            summary = self.api.record_bout_result(bout["bout_id"], result)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot save the result", str(exc))
             return
@@ -788,7 +818,8 @@ class ResultsTab(QWidget):
             self.bout_combo.setCurrentIndex(next_index)   # on to the next bout still to record
         else:
             self._load_bout(self.current_bout())
-        self.status_label.setText(f"Saved: {self._describe(bout, result)}. Records updated.")
+        self.status_label.setText(f"Saved: {self._describe(bout, result)}. Records updated. "
+                                  + self._describe_updates(bout, summary))
 
     # ------------------------------------------------------------------ #
     # Wording
@@ -808,6 +839,22 @@ class ResultsTab(QWidget):
             if result.tko_reason:
                 text += f" ({result.tko_reason})"
         return text
+
+    @staticmethod
+    def _describe_updates(bout: dict, summary: dict) -> str:
+        """'Career statistics: Medina updated, Stone skipped (no pre-fight data ...). Tendencies: ...'"""
+        if not summary:
+            return ""
+        names = {bout["red_fighter_id"]: bout["red_last_name"], bout["blue_fighter_id"]: bout["blue_last_name"]}
+        parts = []
+        for key, title in (("career_statistics", "Career statistics"), ("tendencies", "Tendencies")):
+            outcomes = summary.get(key, {})
+            if outcomes and all(o == "a simulated bout records no fight data" for o in outcomes.values()):
+                return "No career statistics or tendencies from a simulated bout."
+            bits = [f"{names[f]} updated" if isinstance(o, int) else f"{names[f]} not updated ({o})"
+                    for f, o in outcomes.items()]
+            parts.append(f"{title}: {', '.join(bits)}.")
+        return " ".join(parts)
 
     def _describe_saved(self, bout: dict, saved: dict | None) -> str:
         if saved is None:
