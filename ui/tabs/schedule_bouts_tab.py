@@ -38,7 +38,7 @@ from api.PrizeFighterAPI import (
     format_fighter_name,
 )
 from ui.dialogs import confirm_warning
-from ui.widgets import FlagIcons
+from ui.widgets import ColumnFilterBar, FlagIcons
 
 BOUT_DATE_CHOICES = 26   # how many upcoming Saturdays the date list offers
 DEFAULT_ROUNDS = 10
@@ -49,6 +49,10 @@ COMPARE_ROWS = ("age", "record", "rank")                  # the rows compared un
 WINS_COLOUR, LOSSES_COLOUR, DRAWS_COLOUR, CHAMPION_COLOUR = "#2e7d32", "#d32f2f", "#1976d2", "#c9a227"
 RECENT_BOUTS = 3                                            # how many recent results each corner shows
 OUTCOME_COLOURS = {"W": "#2e7d32", "L": "#d32f2f", "D": None}
+BOUT_COLUMNS = ["Date", "Weight class", "Red corner", "Blue corner", "Rounds", "Title", "Status"]
+DATE_COL, DIVISION_COL, TITLE_COL, STATUS_COL = 0, 1, 5, 6
+STATUS_ORDER = ("scheduled", "evented", "meta")
+DIVISION_FILTER_CHARS = 6   # the division filter box is sized for this many characters, not its longest name             # bouts not yet completed, in stage order
 
 
 class ScheduleBoutsTab(QWidget):
@@ -56,6 +60,7 @@ class ScheduleBoutsTab(QWidget):
         super().__init__(parent)
         self.api = api
         self._eligible: list[dict] = []          # active fighters in the chosen division
+        self._bouts: list[dict] = []             # bouts not yet completed (before the filters)
         self._rounds_before_title: int | None = None
         self._flag = FlagIcons(api)
 
@@ -186,10 +191,8 @@ class ScheduleBoutsTab(QWidget):
         box = QGroupBox("Upcoming bouts")
         outer = QVBoxLayout(box)
 
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(
-            ["Date", "Weight class", "Red corner", "Blue corner", "Rounds", "Title", "Status"]
-        )
+        self.table = QTableWidget(0, len(BOUT_COLUMNS))
+        self.table.setHorizontalHeaderLabels(BOUT_COLUMNS)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -197,14 +200,31 @@ class ScheduleBoutsTab(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         for col in (2, 3):
             self.table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        # Filters: one box directly above the Date, Weight class, Title and Status columns.
+        self.date_filter, self.division_filter = QComboBox(), QComboBox()
+        self.title_filter, self.status_filter = QComboBox(), QComboBox()
+        # Don't let the longest division name widen its column: the box can be narrower than its items
+        # (the drop-down list still shows them in full, see _refill).
+        self.division_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.division_filter.setMinimumContentsLength(DIVISION_FILTER_CHARS)
+        self.title_filter.addItem("All", None)
+        self.title_filter.addItem("Yes", True)
+        self.title_filter.addItem("No", False)
+        self.column_filters = ColumnFilterBar(
+            self.table, {DATE_COL: self.date_filter, DIVISION_COL: self.division_filter,
+                         TITLE_COL: self.title_filter, STATUS_COL: self.status_filter}
+        )
+        outer.addWidget(self.column_filters)
         outer.addWidget(self.table, 1)
 
         row = QHBoxLayout()
         self.count_label = QLabel("")
+        self.count_label.setWordWrap(True)   # never widens the panel
         self.cancel_bout_button = QPushButton("Cancel selected bout")
         self.cancel_bout_button.setEnabled(False)
-        row.addWidget(self.count_label)
-        row.addStretch()
+        self.reset_filters_button = QPushButton("Show all")
+        row.addWidget(self.count_label, 1)
+        row.addWidget(self.reset_filters_button)
         row.addWidget(self.cancel_bout_button)
         outer.addLayout(row)
         return box
@@ -221,6 +241,9 @@ class ScheduleBoutsTab(QWidget):
         self.schedule_button.clicked.connect(self._schedule_bout)
         self.table.itemSelectionChanged.connect(self._on_bout_selected)
         self.cancel_bout_button.clicked.connect(self._cancel_bout)
+        for combo in self._filters():
+            combo.currentIndexChanged.connect(self._show_bouts)
+        self.reset_filters_button.clicked.connect(self._reset_filters)
 
     def refresh(self) -> None:
         """Reload everything that can change elsewhere (called when this tab is shown)."""
@@ -453,7 +476,54 @@ class ScheduleBoutsTab(QWidget):
     # Pending bouts table
     # ------------------------------------------------------------------ #
     def _reload_bouts(self) -> None:
-        bouts = self.api.get_pending_bouts()
+        """Re-read the bouts not yet completed, refresh the filter choices (keeping the picks) and show them."""
+        self._bouts = self.api.get_pending_bouts()
+        for combo in self._filters():
+            combo.blockSignals(True)
+        self._refill(self.division_filter, "All",
+                     [(wc["name"], wc["weight_class_id"]) for wc in self.api.get_weight_classes()])
+        dates = sorted({b["bout_date"] for b in self._bouts})
+        self._refill(self.date_filter, "All", [(date.fromisoformat(d).strftime("%d %b %Y"), d) for d in dates])
+        present = {b["status"] for b in self._bouts}
+        self._refill(self.status_filter, "All", [(s.capitalize(), s) for s in STATUS_ORDER if s in present])
+        for combo in self._filters():
+            combo.blockSignals(False)
+        self._show_bouts()
+
+    @staticmethod
+    def _refill(combo: QComboBox, all_label: str, choices: list[tuple[str, object]]) -> None:
+        """'All' first, then the choices; keeps the current pick if it is still offered, else back to 'All'."""
+        keep = combo.currentData()
+        combo.clear()
+        combo.addItem(all_label, None)
+        for text, data in choices:
+            combo.addItem(text, data)
+        index = combo.findData(keep) if keep is not None else 0
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        view = combo.view()           # the drop-down list is never narrower than its longest item
+        view.setMinimumWidth(view.sizeHintForColumn(0) + 2 * view.frameWidth())
+
+    def _filters(self) -> tuple[QComboBox, ...]:
+        return (self.division_filter, self.date_filter, self.title_filter, self.status_filter)
+
+    def _reset_filters(self) -> None:
+        for combo in self._filters():
+            combo.blockSignals(True)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+        self._show_bouts()
+
+    def _matches(self, bout: dict) -> bool:
+        division, day = self.division_filter.currentData(), self.date_filter.currentData()
+        title, status = self.title_filter.currentData(), self.status_filter.currentData()
+        return ((division is None or bout["weight_class_id"] == division)
+                and (day is None or bout["bout_date"] == day)
+                and (title is None or bool(bout["is_championship"]) == title)
+                and (status is None or bout["status"] == status))
+
+    def _show_bouts(self, *_args) -> None:
+        """Fill the table with the bouts that pass every filter (soonest first)."""
+        bouts = [b for b in self._bouts if self._matches(b)]
         self.table.blockSignals(True)
         self.table.setRowCount(0)
         self.table.setRowCount(len(bouts))
@@ -461,22 +531,27 @@ class ScheduleBoutsTab(QWidget):
             cells = [
                 date.fromisoformat(b["bout_date"]).strftime("%d %b %Y"),
                 b["weight_class"],
-                f"{b['red_name']}", #(#{b['red_fighter_id']})",
-                f"{b['blue_name']}", #(#{b['blue_fighter_id']})",
+                b["red_name"],
+                b["blue_name"],
                 str(b["scheduled_rounds"]),
                 "Yes" if b["is_championship"] else "",
                 b["status"].capitalize(),
             ]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
-                if col in (0, 4, 5, 6):
+                if col in (DATE_COL, 4, TITLE_COL, STATUS_COL):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if col == 0:
+                if col == DATE_COL:
                     item.setData(Qt.ItemDataRole.UserRole, b["bout_id"])
                     item.setData(STATUS_ROLE, b["status"])
                 self.table.setItem(r, col, item)
         self.table.blockSignals(False)
-        self.count_label.setText(f"{len(bouts)} bout(s) not yet completed")
+        self.column_filters.fit_columns()
+        total = len(self._bouts)
+        if len(bouts) == total:
+            self.count_label.setText(f"{total} bout(s) not yet completed")
+        else:
+            self.count_label.setText(f"Showing {len(bouts)} of {total} bout(s)")
         self._on_bout_selected()
 
     def _selected_bout(self) -> tuple[int, str] | None:

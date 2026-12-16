@@ -56,6 +56,7 @@ def main() -> int:
                 tab.refresh()
             names.append(name)
         print(f"OK: built and refreshed {len(names)} tabs: {', '.join(names)}")
+        check_schedule_filters(window.pages["Schedule Bouts"], api, world, W)
         check_prefight_only_tomorrow(window.pages["Pre-fight Data"], api, world, (main_bout, under, prelim))
         check_prefight_tendencies(window.pages["Pre-fight Data"], api, main_bout)
         check_prefight_profile(window.pages["Pre-fight Data"], api, main_bout)
@@ -67,6 +68,41 @@ def main() -> int:
         return 0
     finally:
         world.close()
+
+
+def check_schedule_filters(tab, api, world, welterweight: int) -> None:
+    """Division, Date, Title and Status filters narrow the upcoming bouts; Show all brings them back."""
+    middleweight = next(c["weight_class_id"] for c in api.get_weight_classes() if c["name"] == "Middleweight")
+    mids = [api.sign_fighter(NewFighter("Test", f"Middle{i}", "Town", "GB", date(1991, 2, 1 + i), 160, 72, "Orthodox", "Brawler"))
+            for i in range(2)]
+    api.record_ranking(middleweight, mids)                     # so December's rankings stay complete
+    later = world.saturday + timedelta(days=7)
+    api.schedule_bout(NewBout(middleweight, mids[0], mids[1], later, 8))
+    api.schedule_bout(NewBout(welterweight, world.fighter("US"), world.fighter("GB"), later, 4))   # scheduled, not on a card
+    tab.refresh()
+
+    def shown():
+        return [tab.table.item(r, 1).text() for r in range(tab.table.rowCount())]
+
+    assert len(shown()) == 5 and tab.count_label.text() == "5 bout(s) not yet completed", tab.count_label.text()
+    assert [tab.status_filter.itemText(i) for i in range(tab.status_filter.count())] == ["All", "Scheduled", "Evented"]
+    tab.division_filter.setCurrentIndex(tab.division_filter.findData(middleweight))
+    assert shown() == ["Middleweight"] and tab.count_label.text() == "Showing 1 of 5 bout(s)"
+    tab.division_filter.setCurrentIndex(tab.division_filter.findData(welterweight))
+    assert len(shown()) == 4
+    tab.title_filter.setCurrentIndex(tab.title_filter.findData(True))
+    assert len(shown()) == 1 and tab.table.item(0, 5).text() == "Yes"
+    tab.title_filter.setCurrentIndex(tab.title_filter.findData(False))
+    assert len(shown()) == 3
+    tab.status_filter.setCurrentIndex(tab.status_filter.findData("evented"))
+    assert len(shown()) == 2                                   # the two non-title bouts on the card
+    tab.date_filter.setCurrentIndex(tab.date_filter.findData(later.isoformat()))
+    assert shown() == [] and tab.count_label.text() == "Showing 0 of 5 bout(s)"
+    tab.refresh()                                              # picks survive a refresh
+    assert tab.status_filter.currentData() == "evented" and tab.date_filter.currentData() == later.isoformat()
+    tab.reset_filters_button.click()
+    assert len(shown()) == 5 and tab.division_filter.currentText() == "All"
+    print("OK: schedule filters: date, division, title, status (above their columns), kept on refresh, Show all.")
 
 
 def check_prefight_only_tomorrow(tab, api, world, card: tuple[int, int, int]) -> None:

@@ -187,7 +187,7 @@ def list_pending_bouts(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         """
         SELECT b.bout_id, b.status, b.bout_date, b.scheduled_rounds, b.is_championship,
-               wc.name AS weight_class, b.red_fighter_id, b.blue_fighter_id,
+               b.weight_class_id, wc.name AS weight_class, b.red_fighter_id, b.blue_fighter_id,
                rf.first_name || ' ' || rf.last_name AS red_name,
                bf.first_name || ' ' || bf.last_name AS blue_name
         FROM bouts b

@@ -129,3 +129,49 @@ class GameDatePicker(QWidget):
     def _notify(self, *_args) -> None:
         for callback in self._callbacks:
             callback()
+
+
+# --- filters that sit above table columns -----------------------------------------------------
+class ColumnFilterBar(QWidget):
+    """A strip of filter widgets placed directly above chosen columns of a table.
+
+    Put it in the same layout as the table, right above it. Each widget follows its column's position and
+    width (resizing, scrolling). Columns with a filter keep at least the filter's width (`fit_columns`), so
+    call that after refilling the table; those columns become user-resizable rather than fit-to-contents.
+    """
+
+    def __init__(self, table: QTableWidget, widgets: dict[int, QWidget], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._table = table
+        self._widgets = widgets
+        for widget in widgets.values():
+            widget.setParent(self)
+        self._row_height = next(iter(widgets.values())).sizeHint().height()
+        self.setFixedHeight(self._row_height)
+        header = table.horizontalHeader()
+        for column in widgets:
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+        header.sectionResized.connect(self.place)
+        header.geometriesChanged.connect(self.place)
+        table.horizontalScrollBar().valueChanged.connect(self.place)
+
+    def fit_columns(self) -> None:
+        """Size each filtered column to its contents, but never narrower than its filter."""
+        for column, widget in self._widgets.items():
+            self._table.resizeColumnToContents(column)
+            self._table.setColumnWidth(column, max(self._table.columnWidth(column), widget.sizeHint().width()))
+        self.place()
+
+    def place(self, *_args) -> None:
+        header = self._table.horizontalHeader()
+        left = header.x()   # the header's offset inside the table (frame, hidden vertical header)
+        for column, widget in self._widgets.items():
+            widget.setGeometry(left + header.sectionViewportPosition(column), 0, header.sectionSize(column), self._row_height)
+
+    def resizeEvent(self, event) -> None:   # noqa: N802 (Qt name)
+        super().resizeEvent(event)
+        self.place()
+
+    def showEvent(self, event) -> None:     # noqa: N802 (Qt name)
+        super().showEvent(event)
+        self.place()

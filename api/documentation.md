@@ -286,7 +286,7 @@ The red/blue corner is stored and matters (real-life bias toward the red corner)
 | `get_eligible_fighters(weight_class_id: int) -> list[dict]` | Active fighters whose STORED weight class is this one, with their record, for picking corners. |
 | `get_championship_status(weight_class_id: int, red_id: int \| None, blue_id: int \| None) -> dict` | Could a bout between these two be for the title? `{allowed, reason, champion_id, champion_name}`. |
 | `schedule_bout(bout: NewBout) -> int` | Schedule a bout as of the current in-game date; returns the bout_id. See the scheduling rules below. |
-| `get_pending_bouts() -> list[dict]` | Every bout that isn't completed, soonest first (status `scheduled`, `evented` or `meta`). |
+| `get_pending_bouts() -> list[dict]` | Every bout that isn't completed, soonest first (status `scheduled`, `evented` or `meta`). Keys: `bout_id, status, bout_date, scheduled_rounds, is_championship, weight_class_id, weight_class, red_fighter_id, blue_fighter_id, red_name, blue_name`. |
 | `cancel_bout(bout_id: int) -> None` | Delete a bout that is still `scheduled` (an evented bout must come off its card first). |
 
 ### 5.7 Boxing cards (the `evented` stage)

@@ -110,6 +110,7 @@ class QComboBox(_Permissive):
     def currentData(self): return self._items[self._i][1] if self._i >= 0 else None
     def itemData(self, i): return self._items[i][1]
     def itemText(self, i): return self._items[i][0]
+    def sizeHint(self): return SimpleNamespace(width=lambda: 70, height=lambda: 24)
 class QTableWidgetItem:
     def __init__(self, text=""): self._text = text; self._data = {}
     def text(self): return self._text
@@ -125,6 +126,10 @@ class QTableWidget(_Permissive):
     def rowCount(self): return len(self._rows)
     def columnCount(self): return self._cols
     def setItem(self, r, c, item): self._rows[r][c] = item
+    def columnWidth(self, c): return self.__dict__.setdefault("_widths", {}).get(c, 50)
+    def setColumnWidth(self, c, w): self.__dict__.setdefault("_widths", {})[c] = w
+    def setColumnHidden(self, c, hidden): self.__dict__.setdefault("_hidden", set()).symmetric_difference_update({c} if hidden != (c in self.__dict__["_hidden"]) else set())
+    def isColumnHidden(self, c): return c in self.__dict__.get("_hidden", set())
     def item(self, r, c): return self._rows[r].get(c)
     def selectRow(self, r):
         if 0 <= r < len(self._rows): self._select(r)     # like Qt: selecting a row that does not exist does nothing
