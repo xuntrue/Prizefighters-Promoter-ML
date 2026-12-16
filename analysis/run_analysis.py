@@ -1,14 +1,3 @@
-"""Master analysis script: runs the selected sub-analyses and prints the results to the terminal.
-
-Pick what to run by commenting lines in or out of ANALYSES. Run it from main.py (swap run_application for
-run_analysis there) or directly:
-
-    python -m analysis.run_analysis
-    python main.py > report.txt          (save the report instead of printing it)
-
-The database is opened read-only, so an analysis can never change your data.
-"""
-
 from __future__ import annotations
 from pathlib import Path
 
@@ -20,12 +9,11 @@ from analysis.common import connect, in_game_date
 
 ANALYSES = [
     ("Fighters signed",       fighters.run),
-    ("Bout results",          results.run),
-    ("Rankings and fighters", rankings.run),
-    ("Pre-fight data",        prefight.run),
-    ("Championship lineage",  lineage.run),
+    #("Bout results",          results.run),
+    #("Rankings and fighters", rankings.run),
+    #("Pre-fight data",        prefight.run),
+    #("Championship lineage",  lineage.run),
 ]
-
 
 def run_analysis(db_path: Path | str | None = None) -> int:
     """Run every analysis in ANALYSES; returns 0, or 1 if the database can't be read or an analysis failed."""

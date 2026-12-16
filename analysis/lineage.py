@@ -1,16 +1,18 @@
 """Championship lineage: each division's reigns, defences and title bouts.
 
-There is no table of belt changes, so the lineage is pieced together, oldest first, from:
+The lineage is pieced together, oldest first, from:
   * monthly ranking snapshots, which record who held the belt that month;
   * title-bout results: the winner of a title bout holds the belt afterwards, a draw changes nothing;
+  * the belt history (schema v19): every crowning and vacating since, with its date and reason;
   * the current `champion` table, as of the in-game date.
-When a snapshot or the current table names someone other than the lineage so far (a belt set by hand, or
-vacated), the lineage follows it and says so.
+When a source names someone other than the lineage so far, the lineage follows it and says so.
+Reign length is in in-game calendar days, up to the in-game date for a current reign.
 """
 
 from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 
 import sqlite3
 
@@ -43,8 +45,10 @@ def run(conn: sqlite3.Connection) -> None:
     for b in completed_bouts(conn):
         if b["title"]:
             events[b["weight_class_id"]].append((b["bout_date"], 1, "bout", b))
+    for h in conn.execute("SELECT * FROM belt_history WHERE weight_class_id IS NOT NULL ORDER BY belt_event_id"):
+        events[h["weight_class_id"]].append((h["in_game_date"], 2, "history", dict(h)))
     for c in conn.execute("SELECT weight_class_id, fighter_id FROM champion"):
-        events[c["weight_class_id"]].append((today, 2, "current", (c["fighter_id"], "today")))
+        events[c["weight_class_id"]].append((today, 3, "current", (c["fighter_id"], "today")))
 
     quiet = []
     for division in weight_classes(conn):
@@ -53,7 +57,7 @@ def run(conn: sqlite3.Connection) -> None:
                 kind != "bout" and payload[0] for _, _, kind, payload in division_events):
             quiet.append(division["name"])
             continue
-        _show_division(division["name"], _reigns(division_events, names), names)
+        _show_division(division["name"], _reigns(division_events, names), names, today)
     if quiet:
         formatter.subtitle("No champion and no title bouts yet")
         formatter.note(", ".join(quiet))
@@ -93,6 +97,15 @@ def _reigns(division_events: list, names: dict[int, str]) -> list[Reign]:
                 vacant = holder is None
                 close(when, f"belt went to {names.get(winner)} in a bout without the champion")
                 crown(winner, when, f"won the {'vacant ' if vacant else ''}title vs {names.get(loser)} ({how})")
+        elif kind == "history":
+            e = payload
+            current = holder.fighter_id if holder else None
+            if e["event"] == "CROWNED" and e["fighter_id"] != current:
+                close(when, f"replaced by {names.get(e['fighter_id'])} (per belt history)")
+                note = "date inferred at upgrade" if e["inferred"] else "belt history"
+                crown(e["fighter_id"], when, f"crowned ({note})")
+            elif e["event"] == "VACATED" and e["fighter_id"] == current and e["reason"] != "REPLACED":
+                close(when, VACATE_WORDS.get(e["reason"], e["reason"].lower()))
         else:
             fighter_id, label = payload
             current = holder.fighter_id if holder else None
@@ -107,13 +120,17 @@ def _reigns(division_events: list, names: dict[int, str]) -> list[Reign]:
     return reigns
 
 
-def _show_division(name: str, reigns: list[Reign], names: dict[int, str]) -> None:
+VACATE_WORDS = {"VACATED": "vacated", "RETIRED": "vacated on retiring", "DIVISION_DELETED": "division deleted"}
+
+
+def _show_division(name: str, reigns: list[Reign], names: dict[int, str], today: str) -> None:
     formatter.subtitle(name)
     if not reigns:
         formatter.note("Title bouts recorded, but none decided yet.")
         return
-    formatter.table(["#", "champion", "from", "to", "how it began", "def", "draws", "how it ended"],
-          [[n, names.get(r.fighter_id, f"#{r.fighter_id}"), r.start, r.end or "-", r.how, r.defences, r.draws, r.ended]
+    formatter.table(["#", "champion", "from", "to", "days", "how it began", "def", "draws", "how it ended"],
+          [[n, names.get(r.fighter_id, f"#{r.fighter_id}"), r.start, r.end or "-", _days(r.start, r.end or today),
+            r.how, r.defences, r.draws, r.ended]
            for n, r in enumerate(reigns, start=1)])
     log = [(when, names.get(r.fighter_id), names.get(opponent), outcome, how)
            for r in reigns for when, opponent, outcome, how in r.bouts]
@@ -129,3 +146,7 @@ def _method(b: dict) -> str:
     if b["method"] == "DRAW":
         return f"{b['draw_type'] or ''} draw".strip()
     return b["method"]
+
+
+def _days(start: str, end: str) -> int:
+    return (date.fromisoformat(end) - date.fromisoformat(start)).days

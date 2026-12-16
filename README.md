@@ -38,7 +38,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 | Area | Status |
 |---|---|
 | Signing fighters, editing, retiring, vacating belts | Done |
-| Weight classes (user-defined), belts, championships rules | Done (belts change only by vacating/retiring; crowning needs results, see below) |
+| Weight classes (user-defined), belts, championships rules | Done (belts change only by vacating/retiring; crowning needs results, see below). Every belt change is logged in `belt_history` with both dates (v19); no vacating on a Saturday |
 | Gyms and fighter-gym contracts (sign in Gyms tab, terminate in Edit Fighters) | Done |
 | In-game calendar (Mon/Fri/Sat only, 28-day months) and in-game date setting | Done: **Next day** button top right (checked), any date in Settings (unchecked) |
 | Scheduling bouts, assembling cards (order, headline, slogan, venue choice) | Done |
@@ -60,7 +60,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 
 ## 3. Environment and commands
 
-- Python 3.10+ (the code uses `X | None` annotations; the user's tracebacks look like Python 3.13), PySide6, SQLite 3.24+ (upserts). Only PySide6 needs installing: `pip install PySide6`.
+- Python 3.10+ (the code uses `X | None` annotations; the user's tracebacks look like Python 3.13), PySide6, SQLite 3.24+ (upserts). Install PySide6 for the tracker (`pip install PySide6`) and pandas for the analysis (`pip install pandas`; used by `analysis/formatter.distribution`).
 - Run the program from the project folder: `python main.py`. At the bottom of `main.py`, keep exactly one of the two lines: `sys.exit(run_application())` (the tracker, to record data) or `sys.exit(run_analysis())` (print the analysis).
 - **Analysis:** `analysis/run_analysis.py` lists the sub-analyses in `ANALYSES`; comment out the ones you don't want. Also runnable as `python -m analysis.run_analysis`; save a report with `python main.py > report.txt`. It reads `data/prizefighters.db` **read-only** and refuses a database at another schema version (open the tracker once to upgrade it first).
 - The `data/` folder (user-owned) holds `countries.csv`, `country_flags/<A2>.png`, `arenas.csv` and the generated `prizefighters.db`. Suggest `data/*.db` in `.gitignore`.
@@ -76,7 +76,8 @@ python tests/test_bout_prefight.py             # 9 cases: linking a bout to the 
 python tests/test_results.py                   # 20 cases: card verdicts, the three modes, every rule, records, upgrades
 python tests/test_advance.py                   # 6 cases: what blocks the Next day button
 python tests/test_post_bout.py                 # 7 cases: career statistics and tendencies written after a bout
-python tests/test_analysis.py                  # 9 cases: builds a small league, runs every analysis, read-only, empty DB
+python tests/test_analysis.py                  # 10 cases: builds a small league, runs every analysis, read-only, empty DB
+python tests/test_belt_history.py              # 9 cases: belt history, no vacating on a Saturday, reigns, upgrades from v18 and v1
 PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refreshes every tab with a fake Qt
 # Windows PowerShell:  $env:PYTHONPATH = "tests/fake_qt"; python tests/ui_smoke_test.py
 ```
@@ -99,7 +100,7 @@ Prizefighters-Promoter-ML/
 ├── api/                     everything except windows
 │   ├── documentation.md     API reference (read it before changing the API)
 │   ├── PrizeFighterAPI.py   THE FACADE: the only module the UI imports
-│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 18), seeds
+│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 19), seeds
 │   ├── game_calendar.py     pure calendar rules
 │   ├── game_state.py        the current in-game date
 │   ├── countries.py, arenas.py        CSV loading and syncing
@@ -148,7 +149,7 @@ Game months have exactly 4 weeks and only three days per week exist: **Monday, F
 Signed with first/last name, optional nickname (placement Prefix/Middle/Suffix; shown in single quotes), hometown, country (A-2 code), birthdate, weight (100-400 lbs), reach (63-75 in), stance (Orthodox/Southpaw), style (In Fighter/Out Boxer/Brawler/Boxer Puncher) and a professional record (wins, KO wins, losses, draws; KO wins <= wins). The Add Fighters tab signs every fighter as a **debut fighter** (0-0-0) unless `ADD_RECORD = True` at the top of `ui/tabs/add_fighters_tab.py`; the API still accepts any valid record. Signing creates the record and an all-zero career statistics row. A fighter's weight class is derived from their weight at signing and kept; on edit it is re-derived only if the weight changes. Retiring (as of the in-game date) needs no pending bouts, vacates their belts and ends their gym contract; retired fighters stay in the database but are not offered anywhere and cannot be edited.
 
 ### Weight classes and championships
-Defaults are the standard professional divisions from Minimumweight (105) to Heavyweight (no limit); the user edits them in Settings. Limits are inclusive; the minimum is derived (previous max + 1; floor 100). Names unique, maxima unique, at most one open-ended class. Each class has one belt (vacant at first). A bout can be for the title only if the belt is vacant or the champion is one of the two fighters, it is 12 rounds, and no other title bout is pending in that division. A champion may keep a belt after moving up a division; they lose it by vacating (or being stripped; not distinguished yet) or retiring.
+Defaults are the standard professional divisions from Minimumweight (105) to Heavyweight (no limit); the user edits them in Settings. Limits are inclusive; the minimum is derived (previous max + 1; floor 100). Names unique, maxima unique, at most one open-ended class. Each class has one belt (vacant at first). A bout can be for the title only if the belt is vacant or the champion is one of the two fighters, it is 12 rounds, and no other title bout is pending in that division. A champion may keep a belt after moving up a division; they lose it by vacating (or being stripped; not distinguished yet) or retiring. **No belt is vacated on a Saturday** (Vacate, retiring a champion and `set_champion(None)` are refused then; a title changing hands is fine). Every change is logged in **`belt_history`** (CROWNED, or VACATED with a reason: VACATED / RETIRED / REPLACED / DIVISION_DELETED) with the in-game and real date; `get_reigns` turns it into reigns with their length. Champions from before version 19 got one back-filled CROWNED row marked `inferred`, dated from the rankings.
 
 ### Bouts and cards
 Scheduling needs: same division (the stored class), active fighters, a red and a blue corner (red-corner bias is real, so the corner is recorded), a future Saturday, rounds in {3,4,6,8,10,12}, and **one bout at a time**: a fighter with a bout that isn't completed (scheduled, on a card or awaiting its result) can't be booked again until it is completed or cancelled. A card is one per Saturday, with categories MAIN (exactly 1), COMAIN (0 or 1), UNDERCARD, PRELIMINARY in that running order, an auto headline (`Red last vs Blue last`, plus 2, 3... if the pair has met before), an optional slogan ("Rumble in the Jungle") and a venue. **Venue choice** offers up to five arenas: fan base = latest `total_fans` of the MAIN and CO-MAIN fighters; only arenas that can be sold out (capacity <= fans); closest to the fan base first; with one arena in the red fighter's country, one in the blue fighter's country and one in the US where possible; if none can be sold out (including fans = 0) the five smallest arenas. Saving a card asks the user to confirm the order and labels.
@@ -201,14 +202,14 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 
 ## 7. Data model at a glance
 
-28 tables: `game_state`, `countries`, `weight_classes`, `fighters`, `records`, `champion`, `bouts`, `career_statistics`, `rankings`, `ranking_entries`, `ranking_entry_belts`, `p4p_rankings`, `p4p_ranking_entries`, `p4p_entry_belts`, `arenas`, `cards`, `card_bouts`, `gyms`, `contracts`, `tendencies`, `skills`, `attributes`, `prefight_profiles`, `bout_prefight`, `bout_results`, `bout_scorecards`, `bout_punch_stats`, `bout_aftermath`. Columns, constraints, version history and the relationship diagram are in `api/documentation.md` section 7. Patterns: derived rather than stored (weight class minimum, contract status, "active"); snapshot tables copy names and numbers and have no foreign key to `weight_classes`; reference data from CSV files is upserted at startup and never deleted.
+29 tables: `game_state`, `countries`, `weight_classes`, `fighters`, `records`, `champion`, `belt_history`, `bouts`, `career_statistics`, `rankings`, `ranking_entries`, `ranking_entry_belts`, `p4p_rankings`, `p4p_ranking_entries`, `p4p_entry_belts`, `arenas`, `cards`, `card_bouts`, `gyms`, `contracts`, `tendencies`, `skills`, `attributes`, `prefight_profiles`, `bout_prefight`, `bout_results`, `bout_scorecards`, `bout_punch_stats`, `bout_aftermath`. Columns, constraints, version history and the relationship diagram are in `api/documentation.md` section 7. Patterns: derived rather than stored (weight class minimum, contract status, "active"); snapshot tables copy names and numbers and have no foreign key to `weight_classes`; reference data from CSV files is upserted at startup and never deleted.
 
 ---
 
 ## 8. The UI, tab by tab
 
 - **Add Fighters.** Left: the inputs (names, nickname + placement, hometown, country combo "A2 - Name" with flag icons sorted by code, birthday as month + day + year with a **Random day** button (day "—" means unset), weight, reach, stance, style; with `ADD_RECORD = True` also a record in a 2x2 grid whose KO box can never exceed wins, otherwise no record inputs and the fighter signs 0-0-0). Right: live preview (name, flag, hometown/country, age in years and months at the in-game date, weight class, reach, stance, style, record, shown `0-0-0 (0 KOs) — debut` when `ADD_RECORD` is off) and the **read-only** in-game date. "Sign fighter" lists every missing required field in one pop-up.
-- **Edit Fighters.** Left: three live search boxes (ID, first name, last name) over a sortable table of **active** fighters. Right: the same fields for the chosen fighter; a module flag `EDIT_RECORD = True` controls whether the record fields are shown and written (meant to be switched off later). **Update fighter** shows a Confirm pop-up listing each change (old -> new, plus a weight class change). **Revert** reloads. **Retire fighter** asks to type the full name (mentions belts and contract that will end). **Vacate belt** (pick one if several) and **Terminate gym contract** use Confirm pop-ups. The header shows the fighter's belts and gym.
+- **Edit Fighters.** Left: three live search boxes (ID, first name, last name) over a sortable table of **active** fighters. Right: the same fields for the chosen fighter; a module flag `EDIT_RECORD = True` controls whether the record fields are shown and written (meant to be switched off later). **Update fighter** shows a Confirm pop-up listing each change (old -> new, plus a weight class change). **Revert** reloads. **Retire fighter** asks to type the full name (mentions belts and contract that will end); for a champion on a Saturday it explains why it can't, before asking. **Vacate belt** (pick one if several; greyed out on a Saturday, with the reason as its tooltip) and **Terminate gym contract** use Confirm pop-ups. The header shows the fighter's belts and gym.
 - **Gyms.** Left: gym table (with a "Fighters" count of active contracts) and a form to add/save/delete. Right: the selected gym's contracts (checkbox for past ones), and a form to sign a fighter (searchable picker of fighters without a contract; expiration chosen with the `GameDatePicker`, default one year ahead).
 - **Schedule Bouts.** A banner says whether scheduling is open (Mon/Fri). Choose weight class, one of the next 26 Saturdays, rounds (default 10); the Championship checkbox (and why it is or isn't allowed) sits above the corners. Corner pickers list fighters A-Z by the name shown, with flags; fighters already booked are left out, and a grey note under the pickers names them with their bout dates. Compare rows: **Age**, **Record** `W(KO)-L-D` (wins and KOs green, losses red, draws blue) and **Rank** in the chosen division's latest ranking (`#n`, `-`, or **Champion** in gold). Under them: each corner's **last `RECENT_BOUTS` (3) recorded bouts**, newest first: W (green) / L (red) / D, method with rounds lasted / scheduled (e.g. `KO 7/12`, `UD 6/6`, `MD 10/10` for a majority draw), opponent with flag, date. Only results recorded in the tracker count. Red and blue corner pickers sit **side by side** with stats rows below for comparing the two (age, record, rank). The Championship checkbox only enables when allowed (with the reason shown) and locks rounds to 12. A table lists the bouts not yet completed (soonest first); "Cancel selected bout" works for `scheduled` ones. **Filters:** one box directly above each of the **Date** (dates that have bouts), **Weight class** (every division), **Title** (All/Yes/No) and **Status** (stages present) columns; they combine, survive a refresh, and **Show all** (next to the count) resets them. The count reads "Showing n of m bout(s)" while filtered.
 - **Cards.** Left: date picker and that date's scheduled bouts (most rounds first, then bout id). Middle buttons: **Main ->**, **Co-main ->**, **Undercard ->**, **Preliminary ->**, **<- Remove**. Right: the card (running order, Move up/down within a category, swapping main/co-main by selecting an on-card bout and pressing the other slot), headline, slogan box, fan base summary, the five venue options with the reason for each, **Save card** (review pop-up) and **Delete card**. An existing card for a date loads for editing.
@@ -244,7 +245,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 - "Can be sold out" means capacity **<=** the fan base (equal counts).
 - A weight class that has ever had a fighter or bout cannot be deleted (fighters are never re-homed automatically).
 - Division rankings can be recorded **any Monday or Friday** of a game month (not only week 1), once per division per month.
-- Retiring a fighter requires cancelling their pending bouts first; it vacates belts and ends their gym contract.
+- Retiring a fighter requires cancelling their pending bouts first; it vacates belts (logged in `belt_history`; not on a Saturday) and ends their gym contract.
 - A contract is active while the in-game date is before its expiration; one contract at a time; gym names are unique ignoring case.
 - Career statistics: no back-fill for fighters signed earlier (no row = zeros). In the pre-fight tab, with no record in the last in-game year the form starts at 0 and turns **green once valid numbers are entered** (otherwise that fighter could never be saved); totals may not fall below the newest record of any age (except `total_fans`).
 - Tendencies: a record older than an in-game year is ignored (values start at 50, as with no record), but its date is shown. "Changed" compares values, so moving a slider away and back is not a change. With no recent record the indicator stays red until a value differs from 50 (a fighter whose true tendencies are all exactly 50 can't be saved; deemed unrealistic). The 50 default lives only in the form, not in the table.
@@ -273,7 +274,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 ## 12. Open questions and roadmap
 
 **Unanswered questions (ask again only if the work depends on them):**
-1. Should vacating/stripping a belt be logged as an event (who, which belt, when, reason: vacated or stripped)? Today a belt just becomes vacant and leaves no trace outside later ranking snapshots.
+1. ~~Should vacating a belt be logged?~~ Done in version 19 (`belt_history`). Still open: should "stripped" be told apart from "vacated"?
 2. Should the Cards tab list scheduled bouts with the **fewest** rounds first instead?
 3. Should division rankings also record each ranked fighter's home division (already done for P4P)?
 4. Does the game offer fixed contract lengths (e.g. 1-5 years)? If so, replace the expiry pickers with a length choice.
@@ -287,7 +288,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 **Next steps, roughly in order:**
 1. Move the bout `evented -> meta` after a pre-fight save (question 9). New pre-fight sections, if any, go into `save_prefight_data` so a save stays one transaction.
 2. **Title bouts and belts** (question 10): crown champions from title-bout results (`set_champion` exists but is unused), keep title lineage. Then: a way to correct or undo a result, and a view of recorded results. (Career statistics and tendencies are now written after each bout: see Results.)
-3. Belt event log (question 1), a retired-fighters view and a way to reinstate (`reinstate_fighter` exists, no UI).
+3. A retired-fighters view and a way to reinstate (`reinstate_fighter` exists, no UI; it does not give belts back). A belt-history view in the UI (the API has `get_belt_history` / `get_reigns`; `analysis/lineage.py` already uses it).
 4. More analysis as data grows (the "edge" tables in `analysis/prefight.py` are a first look at model features), then the outcome-prediction model. Once results crown champions (step 2), `analysis/lineage.py` can drop its inference.
 
 ---

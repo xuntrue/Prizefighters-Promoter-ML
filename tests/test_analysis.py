@@ -56,7 +56,7 @@ FIGHTERS = [
     ("Hughes", "GB", 144, 65, "Orthodox", "In Fighter", (3, 2, 6, 0)),
     ("Ivanov", "US", 160, 74, "Orthodox", "Brawler", (15, 12, 2, 0)),        # middleweight champion
     ("Jones", "GB", 160, 73, "Southpaw", "Boxer Puncher", (11, 6, 1, 0)),
-    ("Kowalski", "US", 159, 72, "Orthodox", "Out Boxer", (7, 2, 3, 0)),
+    ("Kowalski", "US", 159, 72, "Orthodox", "Out Boxer", (7, 2, 0, 0)),     # stays unbeaten
 ]
 
 
@@ -248,6 +248,13 @@ def test_fighters_report():
     assert "Debut (0-0-0, active) 0" in text          # Garcia has fought (a draw) since signing
     assert "Welterweight" in text and "Middleweight" in text
     assert "Southpaw" in text and "Boxer Puncher" in text
+    assert "Win rate % (11 fighters with 1+ bouts)" in text and "KO rate % of wins (10 fighters with 1+ wins)" in text
+    # undefeated: Kowalski 8(3)-0-0 after his KO of Ivanov, then Garcia 0(0)-0-1 (a draw is not a loss); most bouts first
+    unbeaten = text[text.index("Undefeated active fighters"):text.index("Most wins")]
+    assert "Undefeated active fighters (2)" in unbeaten, unbeaten
+    rows = [line for line in unbeaten.splitlines() if line.startswith("  T ")]
+    assert [r.split()[1] for r in rows] == ["Kowalski", "Garcia"], rows
+    assert "8(3)-0-0" in rows[0] and "37.5%" in rows[0] and "0(0)-0-1" in rows[1]
     w.close()
 
 
@@ -312,6 +319,23 @@ def test_lineage_report():
     assert " 1 " in ivanov, ivanov                         # one defence (Jones)
     assert "replaced by" not in text                       # snapshots agree with the bouts
     assert "No champion and no title bouts yet" in text    # the other divisions
+    w.close()
+
+
+def test_lineage_uses_the_belt_history():
+    """Kowalski (champion since his KO on Sat 9 Jan) retires on Mon 1 Feb: his reign ends 'vacated on retiring'
+    after 23 days; Brooks's current reign counts up to the in-game date."""
+    w = World()
+    league = League(w)
+    w.api.retire_fighter(league.id["Kowalski"])
+    with connect(w.api._db_path) as conn:
+        text = report(lineage.run, conn)
+    middle = text[text.index("Middleweight"):]
+    kowalski = next(line for line in middle.splitlines() if "T Kowalski" in line and "vacated on retiring" in line)
+    assert "2027-01-09" in kowalski and "2027-02-01" in kowalski and " 23 " in kowalski, kowalski
+    welter = text[text.index("Welterweight"):text.index("Middleweight")]
+    brooks = next(line for line in welter.splitlines() if line.strip().startswith("2 ") and "T Brooks" in line)
+    assert " 51 " in brooks and "current" in brooks, brooks          # 12 Dec 2026 -> 1 Feb 2027
     w.close()
 
 

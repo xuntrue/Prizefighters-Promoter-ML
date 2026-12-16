@@ -298,15 +298,32 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return champions.get_belts_held(conn, fighter_id)
 
-    def vacate_belt(self, weight_class_id: int, fighter_id: int) -> None:
-        """The fighter gives up (or is stripped of) this belt; it becomes vacant."""
+    def get_vacate_status(self) -> tuple[bool, str]:
+        """(allowed?, message): belts can be vacated (or a champion retired) on any day but a Saturday."""
         with self._connect() as conn:
-            champions.vacate_belt(conn, weight_class_id, fighter_id)
+            return champions.vacate_status(game_state.get_in_game_date(conn))
+
+    def vacate_belt(self, weight_class_id: int, fighter_id: int) -> None:
+        """The fighter gives up (or is stripped of) this belt as of the in-game date; it becomes vacant.
+        Logged in the belt history with both dates. Refused on a Saturday."""
+        with self._connect() as conn:
+            champions.vacate_belt(conn, weight_class_id, fighter_id, game_state.get_in_game_date(conn))
 
     def set_champion(self, weight_class_id: int, fighter_id: int | None) -> None:
-        """Crown a fighter (or None = vacant). Used when recording title-fight results."""
+        """Crown a fighter (or None = vacant, refused on a Saturday) as of the in-game date; logged in the
+        belt history. Meant for title-fight results (not used by the UI yet)."""
         with self._connect() as conn:
-            champions.set_champion(conn, weight_class_id, fighter_id)
+            champions.set_champion(conn, weight_class_id, fighter_id, game_state.get_in_game_date(conn))
+
+    def get_belt_history(self, weight_class_id: int | None = None, fighter_id: int | None = None) -> list[dict]:
+        """Every belt change (CROWNED / VACATED with a reason), oldest first, with in-game and real dates."""
+        with self._connect() as conn:
+            return champions.get_belt_history(conn, weight_class_id, fighter_id)
+
+    def get_reigns(self, weight_class_id: int | None = None, fighter_id: int | None = None) -> list[dict]:
+        """Reigns from the belt history: start, end (None = current), end reason and length in in-game days."""
+        with self._connect() as conn:
+            return champions.get_reigns(conn, game_state.get_in_game_date(conn), weight_class_id, fighter_id)
 
     # --- bouts -------------------------------------------------------------
     def get_scheduling_status(self) -> tuple[bool, str]:

@@ -1,9 +1,3 @@
-"""Shared helpers for the analysis scripts: a read-only connection, the common queries, and plain-text printing.
-
-The analysis only ever reads. The database is opened read-only (SQLite refuses any write), so running an
-analysis can never change your data. Printing lives in analysis/formatter.py.
-"""
-
 from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import date
@@ -19,7 +13,7 @@ from api.PrizeFighterAPI import PUNCH_FIELDS, age_years_months
 # Connection
 # --------------------------------------------------------------------------- #
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
-    """Open the tracker's database read-only (default: data/prizefighters.db)."""
+    """ Open the tracker's database read-only (default: data/prizefighters.db) """
     path = Path(db_path) if db_path else database.DATA_DIR / database.DB_FILENAME
     if not path.exists():
         raise FileNotFoundError(f"No database at {path}. Run the tracker once to create it.")
@@ -33,7 +27,6 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
             "Open the tracker once (it upgrades the database), then run the analysis again."
         )
     return conn
-
 
 def counted(values, order: list | None = None) -> dict[str, int]:
     """Counts of values, ready for formatter.histogram: in `order` if given (then anything else), else most common first."""
@@ -49,7 +42,6 @@ def counted(values, order: list | None = None) -> dict[str, int]:
 def pct(part: float, whole: float) -> str:
     return f"{100 * part / whole:.1f}%" if whole else "-"
 
-
 def describe(values: list[float]) -> dict:
     """n, mean, median, sd, min, max (None for an empty list)."""
     if not values:
@@ -63,14 +55,12 @@ def describe(values: list[float]) -> dict:
         "max": max(values),
     }
 
-
 def describe_row(label: str, values: list[float]) -> list:
     d = describe(values)
     return [label, d["n"], d["mean"], d["median"], d["sd"], d["min"], d["max"]]
 
 
 DESCRIBE_HEADERS = ["", "n", "mean", "median", "sd", "min", "max"]
-
 
 def edge(pairs: list[tuple[float, float]]) -> tuple[int, int, int]:
     """For (winner's value, loser's value) pairs: how often the higher value won, the lower won, and ties."""

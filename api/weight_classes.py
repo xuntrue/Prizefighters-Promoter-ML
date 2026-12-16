@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from . import champions
+from . import champions, game_state
 
 WEIGHT_FLOOR_LBS = 100       # the game's lightest possible weigh-in
 MAX_CLASS_LIMIT_LBS = 999    # sanity cap for a class's upper limit
@@ -128,5 +128,5 @@ def delete_weight_class(conn: sqlite3.Connection, weight_class_id: int) -> None:
     ).fetchone()[0]
     if bouts:
         raise ValueError(f"'{row['name']}' can't be deleted while {bouts} bout(s) belong to it.")
-    champions.delete_belt(conn, weight_class_id)  # the belt is relinquished; its champion loses it
+    champions.delete_belt(conn, weight_class_id, game_state.get_in_game_date(conn))  # relinquished (logged)
     conn.execute("DELETE FROM weight_classes WHERE weight_class_id = ?", (weight_class_id,))

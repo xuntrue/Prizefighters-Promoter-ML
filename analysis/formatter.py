@@ -26,11 +26,11 @@ def histogram(counts, width: int = 50, symbol: str = "#", percent: bool = False)
 
     for label, count in items:
         bar = symbol * round(count / largest * width)
-        share = f" {100 * count / total:5.1f}%" if percent and total else ""
+        share = f" {100 * count / total:5.2f}%" if percent and total else ""
         line(f"  {label:>{label_width}} | {bar:<{width}} {count:>{count_width}}{share}")
 
 
-def distribution(values, decimals: int = 1, name: str = "", thousands: bool = True):
+def distribution(values, decimals: int = 2, name: str = "", thousands: bool = True):
     """ Very similar to .describe(), but prints in a horizontal fashion to take up less space vertically """
     sep = "," if thousands else ""
     stats = values.describe()

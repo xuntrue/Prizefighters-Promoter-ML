@@ -5,6 +5,8 @@ from collections import Counter, defaultdict
 
 import sqlite3
 
+import pandas as pd
+
 from analysis import formatter
 from analysis.common import (
     DESCRIBE_HEADERS, age_years, counted, describe_row, in_game_date, month_label, pct, weight_classes,
@@ -14,6 +16,8 @@ from api.PrizeFighterAPI import STANCES, STYLES
 TOP_COUNTRIES = 15
 TOP_RECORDS = 10
 AGE_BIN_YEARS = 3
+BOUT_BIN = 3          # pro bouts are grouped 0, 1-3, 4-6, ...
+RATE_BIN = 10         # win % and KO % are grouped 0-9, 10-19, ... 90-99, then 100 on its own
 
 
 def run(conn: sqlite3.Connection) -> None:
@@ -97,15 +101,38 @@ def run(conn: sqlite3.Connection) -> None:
     formatter.table(DESCRIBE_HEADERS, [describe_row(s, [f["reach_in"] for f in active if f["style"] == s]) for s in STYLES])
 
     formatter.subtitle("Professional records")
-    bouts = [f["wins"] + f["losses"] + f["draws"] for f in active if f["wins"] is not None]
-    experienced = [f for f in active if f["wins"] is not None and f["wins"] + f["losses"] + f["draws"] > 0]
-    formatter.table(DESCRIBE_HEADERS, [
-        describe_row("pro bouts", bouts),
-        describe_row("win % (1+ bouts)", [100 * f["wins"] / (f["wins"] + f["losses"] + f["draws"]) for f in experienced]),
-        describe_row("KO % of wins", [100 * f["ko_wins"] / f["wins"] for f in experienced if f["wins"]]),
-    ])
-    unbeaten = [f for f in experienced if f["losses"] == 0 and f["wins"] > 0]
-    formatter.note(f"Unbeaten with 1+ wins: {len(unbeaten)}")
+    recorded = [f for f in active if f["wins"] is not None]
+    experienced = [f for f in recorded if _bouts(f) > 0]
+    winners = [f for f in experienced if f["wins"] > 0]
+
+    bouts = [_bouts(f) for f in recorded]
+    formatter.note(f"Number of pro bouts (all {len(bouts)} active fighters)")
+    formatter.distribution(pd.Series(bouts, dtype=float), decimals=1)
+    formatter.line()
+    formatter.histogram(_binned(bouts, BOUT_BIN, separate_zero=True), percent=True)
+
+    win_rates = [100 * f["wins"] / _bouts(f) for f in experienced]
+    formatter.line()
+    formatter.note(f"Win rate % ({len(win_rates)} fighters with 1+ bouts)")
+    formatter.distribution(pd.Series(win_rates, dtype=float), decimals=1)
+    formatter.line()
+    formatter.histogram(_rate_bins(win_rates), percent=True)
+
+    ko_rates = [100 * f["ko_wins"] / f["wins"] for f in winners]
+    formatter.line()
+    formatter.note(f"KO rate % of wins ({len(ko_rates)} fighters with 1+ wins)")
+    formatter.distribution(pd.Series(ko_rates, dtype=float), decimals=1)
+    formatter.line()
+    formatter.histogram(_rate_bins(ko_rates), percent=True)
+
+    unbeaten = sorted((f for f in experienced if f["losses"] == 0),
+                      key=lambda f: (-_bouts(f), -_ko_rate(f), f["last_name"], f["first_name"]))
+    formatter.subtitle(f"Undefeated active fighters ({len(unbeaten)}): most bouts first, then KO rate")
+    formatter.table(["fighter", "division", "record", "bouts", "KO %"],
+                    [[f"{f['first_name']} {f['last_name']}", f["division"],
+                      f"{f['wins']}({f['ko_wins']})-{f['losses']}-{f['draws']}", _bouts(f),
+                      pct(f["ko_wins"], f["wins"])] for f in unbeaten], right={2})
+    formatter.note("Undefeated = no losses and 1+ bouts (draws allowed). Record is W(KO)-L-D.")
 
     formatter.subtitle(f"Most wins (top {TOP_RECORDS})")
     best = sorted(experienced, key=lambda f: (-f["wins"], f["losses"], -f["ko_wins"]))[:TOP_RECORDS]
@@ -116,3 +143,37 @@ def run(conn: sqlite3.Connection) -> None:
     formatter.subtitle("Signings by in-game month")
     months = Counter(f["signed_in_game_date"][:7] for f in fighters)
     formatter.histogram([(month_label(int(m[:4]), int(m[5:])), months[m]) for m in sorted(months)], percent=True)
+
+
+def _bouts(fighter: dict) -> int:
+    return fighter["wins"] + fighter["losses"] + fighter["draws"]
+
+
+def _ko_rate(fighter: dict) -> float:
+    return fighter["ko_wins"] / fighter["wins"] if fighter["wins"] else 0.0
+
+
+def _binned(values: list[int], width: int, separate_zero: bool = False) -> dict[str, int]:
+    """Counts in groups of `width` (1-3, 4-6, ... when 0 stands alone; else 0-2, 3-5, ...), empty groups kept."""
+    if not values:
+        return {}
+    counts: Counter = Counter()
+    for v in values:
+        counts["0" if separate_zero and v == 0 else _group(v, width, separate_zero)] += 1
+    labels = (["0"] if separate_zero else []) + [_group(v, width, separate_zero)
+                                                  for v in range(1 if separate_zero else 0, max(values) + 1, width)]
+    return {label: counts[label] for label in labels}
+
+
+def _group(value: int, width: int, offset: bool) -> str:
+    start = ((value - offset) // width) * width + offset
+    return f"{start}-{start + width - 1}"
+
+
+def _rate_bins(rates: list[float]) -> dict[str, int]:
+    """0-9, 10-19, ... 90-99 and 100 (a perfect rate gets its own row)."""
+    if not rates:
+        return {}
+    labels = [f"{lo}-{lo + RATE_BIN - 1}" for lo in range(0, 100, RATE_BIN)] + ["100"]
+    counts = Counter("100" if r >= 100 else labels[int(r // RATE_BIN)] for r in rates)
+    return {label: counts[label] for label in labels}

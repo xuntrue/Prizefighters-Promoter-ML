@@ -6,6 +6,7 @@ from typing import Iterator
 
 import sqlite3
 
+from .champions import BELT_EVENTS, VACATE_REASONS
 from .attributes import ATTRIBUTE_FIELDS, ATTRIBUTE_STEP, MAX_ATTRIBUTE, MIN_ATTRIBUTE
 from .results import AFTERMATH_TENDENCIES, MAX_PRIZE_MONEY, PUNCH_FIELDS, ROUND_LENGTH_CS
 from .career_statistics import CAREER_STAT_FIELDS
@@ -39,7 +40,8 @@ DB_FILENAME = "prizefighters.db"
 #  16: + bout_prefight (which pre-fight rows each bout used; back-filled from saved profiles)
 #  17: + bout_results, bout_scorecards, bout_punch_stats, bout_aftermath
 #  18: + bout_results.draw_type (a draw is a unanimous, split or majority decision)
-SCHEMA_VERSION = 18
+#  19: + belt_history (every CROWNED / VACATED, with both dates; current champions back-filled as inferred)
+SCHEMA_VERSION = 19
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -67,6 +69,28 @@ CREATE TABLE IF NOT EXISTS champion (
     fighter_id      INTEGER REFERENCES fighters (fighter_id)     -- NULL = the belt is vacant
 )
 """
+
+def _quoted(values) -> str:
+    return ", ".join(f"'{v}'" for v in values)
+
+# Every change of a belt's holder. weight_class_name is copied (and weight_class_id set to NULL) so the
+# history survives the division being deleted. inferred = 1: the date was worked out at the upgrade to v19.
+_BELT_HISTORY_SQL = f"""
+CREATE TABLE IF NOT EXISTS belt_history (
+    belt_event_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    weight_class_id   INTEGER REFERENCES weight_classes (weight_class_id) ON DELETE SET NULL,
+    weight_class_name TEXT NOT NULL,
+    fighter_id        INTEGER NOT NULL REFERENCES fighters (fighter_id),
+    event             TEXT NOT NULL CHECK (event IN ({_quoted(BELT_EVENTS)})),
+    reason            TEXT CHECK ((event = 'CROWNED' AND reason IS NULL)
+                                  OR (event = 'VACATED' AND reason IS NOT NULL
+                                      AND reason IN ({_quoted(VACATE_REASONS)}))),
+    in_game_date      TEXT NOT NULL,
+    real_date         TEXT NOT NULL,
+    inferred          INTEGER NOT NULL DEFAULT 0 CHECK (inferred IN (0, 1))
+)
+"""
+_BELT_HISTORY_INDEX = "CREATE INDEX IF NOT EXISTS idx_belt_history_class ON belt_history (weight_class_id, belt_event_id)"
 
 # Stages: scheduled -> evented -> meta -> completed. Later stages will add their own data.
 _BOUTS_SQL = """
@@ -620,6 +644,10 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_DRAW_TYPE_SQL};
 
+{_BELT_HISTORY_SQL};
+
+{_BELT_HISTORY_INDEX};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -753,7 +781,38 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
     if version < 18:
         conn.execute(_DRAW_TYPE_SQL)
         conn.execute(_DRAW_TYPE_BACKFILL_SQL)    # earlier draws: their kind from the cards, if they have cards
+    if version < 19:
+        conn.execute(_BELT_HISTORY_SQL)
+        conn.execute(_BELT_HISTORY_INDEX)
+        _backfill_belt_history(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _backfill_belt_history(conn: sqlite3.Connection) -> None:
+    """Version 19: one inferred CROWNED row per current champion. Their reign is taken to start at the first
+    of the newest unbroken run of monthly ranking snapshots naming them champion (that snapshot's dates);
+    with no such snapshot, at the in-game date of the upgrade. Nothing earlier is known, so nothing else is added."""
+    holders = conn.execute(
+        "SELECT c.weight_class_id, c.fighter_id, w.name FROM champion c "
+        "JOIN weight_classes w ON w.weight_class_id = c.weight_class_id WHERE c.fighter_id IS NOT NULL"
+    ).fetchall()
+    game_row = conn.execute("SELECT in_game_date FROM game_state").fetchone()
+    fallback = (game_row[0] if game_row else date.today().isoformat(), date.today().isoformat())
+    for weight_class_id, fighter_id, name in holders:
+        start = None
+        for snapshot in conn.execute(
+            "SELECT champion_fighter_id, recorded_in_game_date, recorded_real_date FROM rankings "
+            "WHERE weight_class_id = ? ORDER BY game_year DESC, game_month DESC", (weight_class_id,)
+        ):
+            if snapshot[0] != fighter_id:
+                break
+            start = (snapshot[1], snapshot[2])
+        in_game, real = start or fallback
+        conn.execute(
+            "INSERT INTO belt_history (weight_class_id, weight_class_name, fighter_id, event, reason, "
+            "in_game_date, real_date, inferred) VALUES (?, ?, ?, 'CROWNED', NULL, ?, ?, 1)",
+            (weight_class_id, name, fighter_id, in_game, real),
+        )
 
 
 def _check_columns(conn: sqlite3.Connection) -> None:
@@ -771,6 +830,7 @@ def _check_columns(conn: sqlite3.Connection) -> None:
                 f"{table} is missing column(s) {', '.join(missing)}. "
                 "A new field needs a migration step in api/database.py."
             )
+
 
 def initialize(db_path: Path) -> None:
     """Create the .db file, schema and seed rows if they do not exist yet."""

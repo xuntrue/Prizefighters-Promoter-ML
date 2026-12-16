@@ -49,7 +49,9 @@ from ui.dialogs import TypeToConfirmDialog, confirm_warning
 EMPTY = "\u2014"
 RECORD_SPIN_MAX = 999
 
+
 DATE_FORMAT = "%d %B %Y"
+
 
 class EditFightersTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -505,7 +507,9 @@ class EditFightersTab(QWidget):
             until = date.fromisoformat(contract["expires_in_game_date"]).strftime("%d %b %Y")
             label += f"\nGym: {contract['gym_name']} (contract until {until})"
         self.editing_label.setText(label)
-        self.vacate_button.setEnabled(bool(belts))
+        can_vacate, why = self.api.get_vacate_status()   # never on a Saturday (fight night)
+        self.vacate_button.setEnabled(bool(belts) and can_vacate)
+        self.vacate_button.setToolTip("" if can_vacate or not belts else why)
         self.terminate_button.setEnabled(contract is not None)
 
     def _terminate_contract(self) -> None:
@@ -563,7 +567,8 @@ class EditFightersTab(QWidget):
             "Vacate championship?",
             f"Vacate the {belt['weight_class']} championship?",
             f"{full_name} will no longer be the {belt['weight_class']} champion and the belt will "
-            f"be vacant. It can only be won again in a championship bout.",
+            f"be vacant as of {self.api.get_in_game_date().strftime(DATE_FORMAT)} (recorded in the belt history). "
+            f"It can only be won again in a championship bout.",
             confirm_label="Vacate belt",
         ):
             return
@@ -585,10 +590,17 @@ class EditFightersTab(QWidget):
         in_game_date = self.api.get_in_game_date().strftime(DATE_FORMAT)
 
         belts = self.api.get_belts_held(fighter_id)
+        can_vacate, why = self.api.get_vacate_status()
+        if belts and not can_vacate:                 # say so before the typed confirmation, not after
+            names = ", ".join(b["weight_class"] for b in belts)
+            QMessageBox.warning(self, "Cannot retire fighter",
+                                f"{full_name} holds the {names} championship, and retiring vacates it. {why}")
+            return
         belt_note = ""
         if belts:
             names = ", ".join(b["weight_class"] for b in belts)
-            belt_note = f" They currently hold the {names} championship, which will become vacant."
+            belt_note = (f" They currently hold the {names} championship, which will become vacant "
+                         f"(recorded in the belt history).")
         contract = self.api.get_active_contract(fighter_id)
         if contract:
             belt_note += f" Their contract with {contract['gym_name']} will end."

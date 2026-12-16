@@ -30,3 +30,5 @@ if __name__ == "__main__":
 
     # print the analysis to the terminal 
     #sys.exit(run_analysis())       
+
+    #arr = [14, 15, 19, 24, 30, 37, 42, 46, 47, 48]

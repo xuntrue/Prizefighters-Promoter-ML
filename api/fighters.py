@@ -272,6 +272,11 @@ def retire_fighter(conn: sqlite3.Connection, fighter_id: int, retired_on: date) 
     if row["retired_in_game_date"]:
         raise ValueError(f"Fighter #{fighter_id} is already retired (since {row['retired_in_game_date']}).")
     signed_on = date.fromisoformat(row["signed_in_game_date"])
+    belts = champions.get_belts_held(conn, fighter_id)
+    allowed, message = champions.vacate_status(retired_on)
+    if belts and not allowed:
+        names = ", ".join(b["weight_class"] for b in belts)
+        raise ValueError(f"Fighter #{fighter_id} holds the {names} championship, and retiring vacates it. {message}")
     if retired_on < signed_on:
         raise ValueError(
             f"The in-game date ({retired_on.isoformat()}) is earlier than the date this fighter was "
@@ -289,7 +294,7 @@ def retire_fighter(conn: sqlite3.Connection, fighter_id: int, retired_on: date) 
         "UPDATE fighters SET retired_in_game_date = ?, retired_real_date = ? WHERE fighter_id = ?",
         (retired_on.isoformat(), date.today().isoformat(), fighter_id),
     )
-    champions.vacate_belts_held_by(conn, fighter_id)  # a retired champion leaves the belt vacant
+    champions.vacate_belts_held_by(conn, fighter_id, retired_on, "RETIRED")  # vacant, logged in belt_history
     contracts.end_contracts_on_retirement(conn, fighter_id, retired_on)  # and their gym contract ends
 
 def reinstate_fighter(conn: sqlite3.Connection, fighter_id: int) -> None:
