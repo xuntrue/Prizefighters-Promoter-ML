@@ -72,9 +72,11 @@ def comparison_stats(fighter: dict, today: date) -> dict:
     }
 
 def championship_status(
-    conn: sqlite3.Connection, weight_class_id: int, red_id: int | None, blue_id: int | None
+    conn: sqlite3.Connection, weight_class_id: int, red_id: int | None, blue_id: int | None,
+    exclude_bout_id: int | None = None,
 ) -> dict:
-    """Can a bout between these fighters be for the title? Returns allowed, reason, champion info."""
+    """Can a bout between these fighters be for the title? Returns allowed, reason, champion info.
+    `exclude_bout_id`: the bout being edited, which doesn't count as 'another' pending title bout."""
     champion = champions.get_champion(conn, weight_class_id)
     if champion is None:
         return {"allowed": False, "reason": "That weight class has no championship record.",
@@ -86,8 +88,8 @@ def championship_status(
 
     pending = conn.execute(
         "SELECT bout_date FROM bouts WHERE weight_class_id = ? AND is_championship = 1 "
-        "AND status <> 'completed' ORDER BY bout_date LIMIT 1",
-        (weight_class_id,),
+        "AND status <> 'completed' AND bout_id IS NOT ? ORDER BY bout_date LIMIT 1",
+        (weight_class_id, exclude_bout_id),
     ).fetchone()
     if pending:
         return {"allowed": False, "reason": (
@@ -109,9 +111,9 @@ def _fighter_row(conn: sqlite3.Connection, fighter_id: int) -> sqlite3.Row | Non
         (fighter_id,),
     ).fetchone()
 
-# --- CREATE ---
-def schedule_bout(conn: sqlite3.Connection, bout: NewBout, today: date) -> int:
-    """Validate every rule and insert a 'scheduled' bout; returns the new bout_id."""
+def _bout_errors(conn: sqlite3.Connection, bout: NewBout, today: date, exclude_bout_id: int | None = None) -> list[str]:
+    """Every scheduling rule for `bout`; `exclude_bout_id` is the bout being edited (its own fighters and its own
+    title slot don't count as clashes)."""
     errors: list[str] = []
 
     is_open, why_closed = scheduling_status(today)
@@ -148,21 +150,27 @@ def schedule_bout(conn: sqlite3.Connection, bout: NewBout, today: date) -> int:
     if bout.is_championship:
         if bout.scheduled_rounds != CHAMPIONSHIP_ROUNDS:
             errors.append(f"Championship bouts must be {CHAMPIONSHIP_ROUNDS} rounds.")
-        title = championship_status(conn, bout.weight_class_id, bout.red_fighter_id, bout.blue_fighter_id)
+        title = championship_status(conn, bout.weight_class_id, bout.red_fighter_id, bout.blue_fighter_id,
+                                    exclude_bout_id)
         if not title["allowed"]:
             errors.append(f"This can't be a championship bout: {title['reason']}")
 
     if not errors:  # one bout at a time: a fighter with a bout not yet completed can't be booked again
         for corner, fighter_id in (("Red", bout.red_fighter_id), ("Blue", bout.blue_fighter_id)):
             clash = conn.execute(
-                "SELECT bout_id, bout_date FROM bouts WHERE status <> 'completed' "
+                "SELECT bout_id, bout_date FROM bouts WHERE status <> 'completed' AND bout_id IS NOT ? "
                 "AND (red_fighter_id = ? OR blue_fighter_id = ?) ORDER BY bout_date LIMIT 1",
-                (fighter_id, fighter_id),
+                (exclude_bout_id, fighter_id, fighter_id),
             ).fetchone()
             if clash:
                 errors.append(f"{labels[corner]} is already booked: bout #{clash['bout_id']} on {clash['bout_date']} "
                               f"must be completed (or cancelled) before another bout can be scheduled.")
+    return errors
 
+# --- CREATE ---
+def schedule_bout(conn: sqlite3.Connection, bout: NewBout, today: date) -> int:
+    """Validate every rule and insert a 'scheduled' bout; returns the new bout_id."""
+    errors = _bout_errors(conn, bout, today)
     if errors:
         raise ValueError("\n".join(errors))
 
@@ -201,6 +209,30 @@ def list_pending_bouts(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 # --- UPDATE ---
+def update_bout(conn: sqlite3.Connection, bout_id: int, bout: NewBout, today: date) -> None:
+    """Change a bout that is still only 'scheduled' (on a Monday or Friday): its date, rounds, title flag and
+    either corner. The division stays. Every scheduling rule applies, ignoring the bout itself. Overwrites
+    the row (scheduled bouts keep no history); the scheduled-on dates are kept."""
+    row = conn.execute("SELECT status, weight_class_id FROM bouts WHERE bout_id = ?", (bout_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"Bout #{bout_id} does not exist.")
+    if row["status"] != "scheduled":
+        raise ValueError(
+            f"Bout #{bout_id} is '{row['status']}'. Only bouts that are still 'scheduled' can be "
+            "changed; take it off its card first."
+        )
+    errors = []
+    if bout.weight_class_id != row["weight_class_id"]:
+        errors.append("A bout's division can't be changed: cancel it and schedule a new bout instead.")
+    errors += _bout_errors(conn, bout, today, exclude_bout_id=bout_id)
+    if errors:
+        raise ValueError("\n".join(errors))
+    conn.execute(
+        "UPDATE bouts SET red_fighter_id = ?, blue_fighter_id = ?, bout_date = ?, scheduled_rounds = ?, "
+        "is_championship = ? WHERE bout_id = ?",
+        (bout.red_fighter_id, bout.blue_fighter_id, bout.bout_date.isoformat(), bout.scheduled_rounds,
+         int(bout.is_championship), bout_id),
+    )
 
 # --- DELETE ---
 def cancel_bout(conn: sqlite3.Connection, bout_id: int) -> None:

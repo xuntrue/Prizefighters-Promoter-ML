@@ -15,7 +15,7 @@ from api.PrizeFighterAPI import STANCES, STYLES
 
 TOP_COUNTRIES = 15
 TOP_RECORDS = 10
-AGE_BIN_YEARS = 3
+AGE_BIN_YEARS = 2
 BOUT_BIN = 3          # pro bouts are grouped 0, 1-3, 4-6, ...
 RATE_BIN = 10         # win % and KO % are grouped 0-9, 10-19, ... 90-99, then 100 on its own
 

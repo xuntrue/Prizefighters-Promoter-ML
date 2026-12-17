@@ -9,10 +9,10 @@ from analysis.common import connect, in_game_date
 
 ANALYSES = [
     ("Fighters signed",       fighters.run),
-    #("Bout results",          results.run),
-    #("Rankings and fighters", rankings.run),
-    #("Pre-fight data",        prefight.run),
-    #("Championship lineage",  lineage.run),
+    ("Bout results",          results.run),
+    ("Rankings and fighters", rankings.run),
+    ("Pre-fight data",        prefight.run),
+    ("Championship lineage",  lineage.run),
 ]
 
 def run_analysis(db_path: Path | str | None = None) -> int:

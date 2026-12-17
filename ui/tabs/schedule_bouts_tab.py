@@ -1,12 +1,18 @@
 """Schedule Bouts tab: pick a division, two fighters, a Saturday and the scheduled rounds.
 
-Under the two corners: their stats side by side, then each fighter's last RECENT_BOUTS recorded results
-(W/L/D, method, opponent with flag, date) to help matchmaking.
+Under the two corners: their stats side by side (age, record, rank, gym), then each fighter's last
+RECENT_BOUTS recorded results (W/L/D, method, opponent with flag, date) to help matchmaking.
+With GYM_POLICY on, two fighters under contract with the same gym can't be booked against each other.
+
+Edit mode: select a 'scheduled' bout on the right and press Edit selected bout. The form on the left then
+edits that bout (date, rounds, title, corners; the division is locked) until Save changes or Discard changes.
 """
 
 from __future__ import annotations
 
 from datetime import date
+
+import calendar
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWidgets import (
@@ -45,15 +51,19 @@ DEFAULT_ROUNDS = 10
 STATUS_ROLE = int(Qt.ItemDataRole.UserRole) + 1   # extra item data: the bout's status
 EMPTY = "\u2014"
 RED_COLOR, BLUE_COLOR = "#d32f2f", "#1976d2"
-COMPARE_ROWS = ("age", "record", "rank")                  # the rows compared under the two corners
+COMPARE_ROWS = ("age", "record", "rank", "gym")           # the rows compared under the two corners
 WINS_COLOUR, LOSSES_COLOUR, DRAWS_COLOUR, CHAMPION_COLOUR = "#2e7d32", "#d32f2f", "#1976d2", "#c9a227"
 RECENT_BOUTS = 3                                            # how many recent results each corner shows
 OUTCOME_COLOURS = {"W": "#2e7d32", "L": "#d32f2f", "D": None}
 BOUT_COLUMNS = ["Date", "Weight class", "Red corner", "Blue corner", "Rounds", "Title", "Status"]
 DATE_COL, DIVISION_COL, TITLE_COL, STATUS_COL = 0, 1, 5, 6
 STATUS_ORDER = ("scheduled", "evented", "meta")
-DIVISION_FILTER_CHARS = 6   # the division filter box is sized for this many characters, not its longest name             # bouts not yet completed, in stage order
-
+DIVISION_FILTER_CHARS = 6   # the division filter box is sized for this many characters, not its longest name
+GYM_POLICY = True           # True: two fighters with active contracts at the same gym can't be booked against each other
+GYM_ENDING_MONTHS = 3       # a gym contract ending within this many months of the in-game date shows its end date
+GYM_CLASH_COLOUR = "#d32f2f"
+NEW_TITLE, SCHEDULE_LABEL, CLEAR_LABEL = "Schedule a bout", "Schedule bout", "Clear"
+SAVE_LABEL, DISCARD_LABEL = "Save changes", "Discard changes"   # the same buttons while editing a bout
 
 class ScheduleBoutsTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -63,6 +73,7 @@ class ScheduleBoutsTab(QWidget):
         self._bouts: list[dict] = []             # bouts not yet completed (before the filters)
         self._rounds_before_title: int | None = None
         self._flag = FlagIcons(api)
+        self._editing: dict | None = None        # the pending-bout row being edited (None = scheduling a new bout)
 
         layout = QHBoxLayout(self)
         layout.addWidget(self._build_form_panel(), 1)
@@ -76,7 +87,8 @@ class ScheduleBoutsTab(QWidget):
     # Left side: the scheduling form
     # ------------------------------------------------------------------ #
     def _build_form_panel(self) -> QWidget:
-        box = QGroupBox("Schedule a bout")
+        box = QGroupBox(NEW_TITLE)
+        self.form_box = box
         outer = QVBoxLayout(box)
 
         self.banner = QLabel()
@@ -104,18 +116,23 @@ class ScheduleBoutsTab(QWidget):
         form_layout.addLayout(form)
 
         self.championship = QCheckBox("Championship bout")
-        self.title_info = QLabel("")
+        self.title_info = QLabel("")             # why a title bout is or isn't possible, on the same row
         self.title_info.setWordWrap(True)
-        form_layout.addWidget(self.championship)
-        form_layout.addWidget(self.title_info)
+        self.title_info.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        title_row = QHBoxLayout()
+        title_row.addWidget(self.championship)
+        title_row.addWidget(self.title_info, 1)
+        form_layout.addLayout(title_row)
 
         # --- the two corners side by side, with their stats and recent results underneath ---
         form_layout.addLayout(self._build_corners_grid())
 
         buttons = QHBoxLayout()
-        self.clear_button = QPushButton("Clear")
-        self.schedule_button = QPushButton("Schedule bout")
+        self.swap_button = QPushButton("Swap corners")
+        self.clear_button = QPushButton(CLEAR_LABEL)
+        self.schedule_button = QPushButton(SCHEDULE_LABEL)
         self.schedule_button.setDefault(True)
+        buttons.addWidget(self.swap_button)
         buttons.addStretch()
         buttons.addWidget(self.clear_button)
         buttons.addWidget(self.schedule_button)
@@ -147,10 +164,10 @@ class ScheduleBoutsTab(QWidget):
         grid.addWidget(blue_heading, 0, 1)
         grid.addWidget(self.red, 1, 0)
         grid.addWidget(self.blue, 1, 1)
-        self.booked_note = QLabel("")            # fighters left out because they already have a bout
-        self.booked_note.setWordWrap(True)
-        self.booked_note.setStyleSheet("color: #888;")
-        grid.addWidget(self.booked_note, 2, 0, 1, 2)
+        self.gym_note = QLabel("")               # says so when both fighters are with the same gym
+        self.gym_note.setWordWrap(True)
+        self.gym_note.setTextFormat(Qt.TextFormat.RichText)
+        grid.addWidget(self.gym_note, 2, 0, 1, 2)
 
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.HLine)
@@ -220,11 +237,14 @@ class ScheduleBoutsTab(QWidget):
         row = QHBoxLayout()
         self.count_label = QLabel("")
         self.count_label.setWordWrap(True)   # never widens the panel
+        self.edit_bout_button = QPushButton("Edit selected bout")
+        self.edit_bout_button.setEnabled(False)
         self.cancel_bout_button = QPushButton("Cancel selected bout")
         self.cancel_bout_button.setEnabled(False)
         self.reset_filters_button = QPushButton("Show all")
         row.addWidget(self.count_label, 1)
         row.addWidget(self.reset_filters_button)
+        row.addWidget(self.edit_bout_button)
         row.addWidget(self.cancel_bout_button)
         outer.addLayout(row)
         return box
@@ -237,8 +257,10 @@ class ScheduleBoutsTab(QWidget):
         self.red.currentIndexChanged.connect(self._on_corner_changed)
         self.blue.currentIndexChanged.connect(self._on_corner_changed)
         self.championship.toggled.connect(self._on_championship_toggled)
-        self.clear_button.clicked.connect(self._reset_form)
+        self.clear_button.clicked.connect(self._on_clear)
         self.schedule_button.clicked.connect(self._schedule_bout)
+        self.swap_button.clicked.connect(self._swap_corners)
+        self.edit_bout_button.clicked.connect(self._start_edit)
         self.table.itemSelectionChanged.connect(self._on_bout_selected)
         self.cancel_bout_button.clicked.connect(self._cancel_bout)
         for combo in self._filters():
@@ -254,6 +276,10 @@ class ScheduleBoutsTab(QWidget):
         self._load_dates(is_open)
         self._on_weight_class_changed(keep_corners=True)
         self._reload_bouts()
+        if self._editing is not None:      # the bout may have moved on (put on a card, cancelled) or the day changed
+            still = next((b for b in self._bouts if b["bout_id"] == self._editing["bout_id"]), None)
+            if not is_open or still is None or still["status"] != "scheduled":
+                self._end_edit(f"Stopped editing bout #{self._editing['bout_id']}: it can no longer be changed here.")
 
     # ------------------------------------------------------------------ #
     # Loading the pickers
@@ -275,9 +301,13 @@ class ScheduleBoutsTab(QWidget):
         self.bout_date.clear()
         if is_open:
             for d in self.api.get_upcoming_bout_days(BOUT_DATE_CHOICES):
-                self.bout_date.addItem(f"{d.strftime('%d %b %Y')}  -  {describe_game_date(d)}", d.isoformat())
+                self.bout_date.addItem(self._date_text(d), d.isoformat())
         self.bout_date.setCurrentIndex(self.bout_date.findData(keep) if keep is not None else -1)
         self.bout_date.blockSignals(False)
+
+    @staticmethod
+    def _date_text(d: date) -> str:
+        return f"{d.strftime('%d %b %Y')}  -  {describe_game_date(d)}"
 
     @staticmethod
     def _display_name(fighter: dict) -> str:
@@ -291,8 +321,11 @@ class ScheduleBoutsTab(QWidget):
         other corner."""
         combo.blockSignals(True)
         combo.clear()
+        own = {self._editing["red_fighter_id"], self._editing["blue_fighter_id"]} if self._editing else set()
         for f in sorted(self._eligible, key=lambda f: self._display_name(f).casefold()):
-            if f["fighter_id"] == exclude_id or f.get("booked_bout_date"):   # one bout at a time
+            if f["fighter_id"] == exclude_id:
+                continue
+            if f.get("booked_bout_date") and f["fighter_id"] not in own:   # one bout at a time (the edited bout's own pair stays)
                 continue
             label = f"{self._display_name(f)}"  #{f['fighter_id']})"
             combo.addItem(self._flag(f.get("country")), label, f["fighter_id"])
@@ -311,17 +344,6 @@ class ScheduleBoutsTab(QWidget):
         self._fill_corner(self.blue, blue_id, red_id)
         self._update_comparison()
         self._update_championship()
-        self._update_booked_note()
-
-    def _update_booked_note(self) -> None:
-        """Fighters with a bout not yet completed aren't offered: say how many, and who."""
-        booked = [f for f in self._eligible if f.get("booked_bout_date")]
-        if booked:
-            names = ", ".join(f"{self._display_name(f)} ({date.fromisoformat(f['booked_bout_date']).strftime('%d %b')})"
-                              for f in sorted(booked, key=lambda f: f["booked_bout_date"]))
-            self.booked_note.setText(f"Already booked, so not listed ({len(booked)}): {names}.")
-        else:
-            self.booked_note.setText("")
 
     def _on_corner_changed(self, *_args) -> None:
         red_id, blue_id = self.red.currentData(), self.blue.currentData()
@@ -339,8 +361,10 @@ class ScheduleBoutsTab(QWidget):
             fighter = next((f for f in self._eligible if f["fighter_id"] == fighter_id), None)
             standing = self.api.get_division_standing(class_id, fighter_id) if fighter and class_id is not None else None
             texts = self._comparison_texts(comparison_stats(fighter, today) if fighter else None, standing)
+            texts["gym"] = self._gym_text(self.api.get_active_contract(fighter_id) if fighter else None, today, bool(fighter))
             for key, label in labels.items():
                 label.setText(texts[key])
+        self._update_gym_note()
         for combo, lines in ((self.red, self._red_recent), (self.blue, self._blue_recent)):
             fighter_id = combo.currentData()
             recent = self.api.get_recent_results(fighter_id, RECENT_BOUTS) if fighter_id is not None else []
@@ -370,7 +394,7 @@ class ScheduleBoutsTab(QWidget):
         """Age; Record as Wins(KOs)-Losses-Draws (green, red, blue); Rank in the division's latest ranking
         (#n, '-' if not ranked, 'Champion' in gold)."""
         if stats is None:
-            return {"age": f"Age: {EMPTY}", "record": f"Record: {EMPTY}", "rank": f"Rank: {EMPTY}"}
+            return {"age": f"Age: {EMPTY}", "record": f"Record: {EMPTY}", "rank": f"Rank: {EMPTY}", "gym": f"Gym: {EMPTY}"}
 
         def plural(n: int, word: str) -> str:
             return f"{n} {word}{'' if n == 1 else 's'}"
@@ -388,14 +412,49 @@ class ScheduleBoutsTab(QWidget):
             "age": f"Age: {plural(stats['age_years'], 'year')}, {plural(stats['age_months'], 'month')}",
             "record": f"Record: {record}",
             "rank": f"Rank: {rank}",
+            "gym": f"Gym: {EMPTY}",
         }
+
+    def _gym_text(self, contract: dict | None, today: date, chosen: bool) -> str:
+        """'Gym: [flag] Name', plus the end date when it ends within GYM_ENDING_MONTHS; 'Gym: -' with no contract."""
+        if not chosen:
+            return f"Gym: {EMPTY}"
+        if contract is None:
+            return "Gym: -"
+        flag = self.api.get_flag_path(contract["gym_country"]) if contract.get("gym_country") else None
+        img = f'<img src="{QUrl.fromLocalFile(str(flag)).toString()}" width="16" height="11"> ' if flag else ""
+        ends = date.fromisoformat(contract["expires_in_game_date"])
+        soon = f' <span style="color:#888;">({ends.strftime("%d %b %Y")})</span>' if ends <= _add_months(today, GYM_ENDING_MONTHS) else ""
+        return f"Gym: {img}{contract['gym_name']}{soon}"
+
+    def _gym_clash(self) -> str | None:
+        """The gym both chosen fighters have an active contract with, or None (end dates don't matter)."""
+        red_id, blue_id = self.red.currentData(), self.blue.currentData()
+        if red_id is None or blue_id is None:
+            return None
+        red, blue = self.api.get_active_contract(red_id), self.api.get_active_contract(blue_id)
+        if red and blue and red["gym_id"] == blue["gym_id"]:
+            return red["gym_name"]
+        return None
+
+    def _update_gym_note(self) -> None:
+        """Under the pickers: a warning when both fighters are with the same gym (an error with GYM_POLICY on)."""
+        gym = self._gym_clash()
+        if gym is None:
+            self.gym_note.setText("")
+        elif GYM_POLICY:
+            self.gym_note.setText(f'<span style="color:{GYM_CLASH_COLOUR};">Both fighters are under contract with '
+                                  f"{gym}, so they can't be booked against each other.</span>")
+        else:
+            self.gym_note.setText(f'<span style="color:#888;">Both fighters are under contract with {gym}.</span>')
 
     def _update_championship(self) -> None:
         class_id = self.weight_class.currentData()
         if class_id is None:
             allowed, reason = False, "Select a weight class first."
         else:
-            status = self.api.get_championship_status(class_id, self.red.currentData(), self.blue.currentData())
+            status = self.api.get_championship_status(class_id, self.red.currentData(), self.blue.currentData(),
+                                                      self._editing["bout_id"] if self._editing else None)
             allowed, reason = status["allowed"], status["reason"]
         self.championship.setEnabled(allowed)
         if not allowed:
@@ -412,6 +471,18 @@ class ScheduleBoutsTab(QWidget):
             if self._rounds_before_title is not None:
                 self.rounds.setCurrentIndex(self._rounds_before_title)
                 self._rounds_before_title = None
+
+    def _swap_corners(self) -> None:
+        red_id, blue_id = self.red.currentData(), self.blue.currentData()
+        self._fill_corner(self.red, blue_id, red_id)
+        self._fill_corner(self.blue, red_id, blue_id)
+        self._on_corner_changed()
+
+    def _on_clear(self) -> None:
+        if self._editing is not None:
+            self._end_edit(f"Discarded the changes to bout #{self._editing['bout_id']}.")
+        else:
+            self._reset_form()
 
     def _reset_form(self) -> None:
         self.championship.setChecked(False)
@@ -444,6 +515,17 @@ class ScheduleBoutsTab(QWidget):
             missing[0][0].setFocus()
             return
 
+        gym = self._gym_clash()
+        if GYM_POLICY and gym is not None:
+            QMessageBox.warning(self, "Cannot schedule bout",
+                                f"Both fighters are under contract with {gym}, and two fighters from the same gym "
+                                f"can't be booked against each other (GYM_POLICY).")
+            return
+
+        if self._editing is not None:
+            self._save_edit(class_id, red_id, blue_id, date.fromisoformat(date_iso))
+            return
+
         names = {f["fighter_id"]: self._display_name(f) for f in self._eligible}
         bout = NewBout(
             weight_class_id=class_id,
@@ -466,6 +548,81 @@ class ScheduleBoutsTab(QWidget):
             f"Scheduled {kind} #{bout_id}: {names[red_id]} (red) vs {names[blue_id]} (blue) "
             f"on {bout.bout_date.strftime('%d %B %Y')}, {bout.scheduled_rounds} rounds."
         )
+
+    # ------------------------------------------------------------------ #
+    # Editing a scheduled bout
+    # ------------------------------------------------------------------ #
+    def _start_edit(self) -> None:
+        """Load the selected 'scheduled' bout into the form; the form now edits it."""
+        selected = self._selected_bout()
+        if selected is None or selected[1] != "scheduled":
+            return
+        bout = next(b for b in self._bouts if b["bout_id"] == selected[0])
+        self._editing = bout
+        self.form_box.setTitle(f"Edit bout #{bout['bout_id']}")
+        self.schedule_button.setText(SAVE_LABEL)
+        self.clear_button.setText(DISCARD_LABEL)
+        self.championship.setChecked(False)
+        self.weight_class.setCurrentIndex(self.weight_class.findData(bout["weight_class_id"]))
+        self.weight_class.setEnabled(False)                  # the division can't change
+        day = date.fromisoformat(bout["bout_date"])
+        if self.bout_date.findData(day.isoformat()) < 0:     # further out than the list reaches
+            self.bout_date.addItem(self._date_text(day), day.isoformat())
+        self.bout_date.setCurrentIndex(self.bout_date.findData(day.isoformat()))
+        self._fill_corner(self.red, bout["red_fighter_id"], bout["blue_fighter_id"])
+        self._fill_corner(self.blue, bout["blue_fighter_id"], bout["red_fighter_id"])
+        self.rounds.setCurrentIndex(self.rounds.findData(bout["scheduled_rounds"]))
+        self._on_corner_changed()                            # stats, gym note, title rules for this pair
+        if bout["is_championship"]:
+            self.championship.setChecked(True)
+            self._rounds_before_title = None                 # unticking keeps 12 rounds rather than guessing
+        self.message_label.setText(f"Editing bout #{bout['bout_id']}: change what you need, then {SAVE_LABEL}.")
+
+    def _save_edit(self, class_id: int, red_id: int, blue_id: int, bout_date: date) -> None:
+        old = self._editing
+        bout = NewBout(class_id, red_id, blue_id, bout_date, self.rounds.currentData(), self.championship.isChecked())
+        names = {f["fighter_id"]: self._display_name(f) for f in self._eligible}
+        names.setdefault(old["red_fighter_id"], old["red_name"])
+        names.setdefault(old["blue_fighter_id"], old["blue_name"])
+
+        def day(iso: str) -> str:
+            return date.fromisoformat(iso).strftime("%d %b %Y")
+
+        changes = [
+            (label, before, after) for label, before, after in (
+                ("Red corner", names[old["red_fighter_id"]], names[red_id]),
+                ("Blue corner", names[old["blue_fighter_id"]], names[blue_id]),
+                ("Date", day(old["bout_date"]), day(bout_date.isoformat())),
+                ("Rounds", str(old["scheduled_rounds"]), str(bout.scheduled_rounds)),
+                ("Championship", "Yes" if old["is_championship"] else "No", "Yes" if bout.is_championship else "No"),
+            ) if before != after
+        ]
+        if not changes:
+            self.message_label.setText(f"Nothing has changed on bout #{old['bout_id']}.")
+            return
+        detail = "\n".join(f"{label}: {before} -> {after}" for label, before, after in changes)
+        if not confirm_warning(self, "Save changes?", f"Save these changes to bout #{old['bout_id']}?", detail,
+                               confirm_label=SAVE_LABEL, cancel_label="Keep editing"):
+            return
+        try:
+            self.api.update_bout(old["bout_id"], bout)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot save changes", str(exc))
+            return
+        self._end_edit(f"Saved bout #{old['bout_id']}: " + "; ".join(f"{l} {b} -> {a}" for l, b, a in changes) + ".")
+
+    def _end_edit(self, message: str) -> None:
+        """Back to scheduling new bouts."""
+        self._editing = None
+        self.form_box.setTitle(NEW_TITLE)
+        self.schedule_button.setText(SCHEDULE_LABEL)
+        self.clear_button.setText(CLEAR_LABEL)
+        self.weight_class.setEnabled(True)
+        is_open, _ = self.api.get_scheduling_status()
+        self._load_dates(is_open)                            # drops a far-off date added for the edit
+        self._reset_form()
+        self._reload_bouts()
+        self.message_label.setText(message)
 
     def _reset_corners(self) -> None:
         """After scheduling, keep the division/date for the next bout but clear the fighters."""
@@ -563,7 +720,9 @@ class ScheduleBoutsTab(QWidget):
 
     def _on_bout_selected(self) -> None:
         selected = self._selected_bout()
-        self.cancel_bout_button.setEnabled(selected is not None and selected[1] == "scheduled")
+        scheduled = selected is not None and selected[1] == "scheduled"
+        self.cancel_bout_button.setEnabled(scheduled)
+        self.edit_bout_button.setEnabled(scheduled and self.form_widget.isEnabled())   # editing follows the Mon/Fri rule
 
     def _cancel_bout(self) -> None:
         selected = self._selected_bout()
@@ -582,6 +741,15 @@ class ScheduleBoutsTab(QWidget):
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot cancel bout", str(exc))
             return
+        if self._editing is not None and self._editing["bout_id"] == bout_id:
+            self._end_edit("")
         self._reload_bouts()
         self._update_championship()   # a cancelled title bout frees the division again
         self.message_label.setText(f"Cancelled bout #{bout_id}.")
+
+
+def _add_months(day: date, months: int) -> date:
+    """The same day `months` calendar months later (clamped to the month's last day)."""
+    month_index = day.month - 1 + months
+    year, month = day.year + month_index // 12, month_index % 12 + 1
+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))

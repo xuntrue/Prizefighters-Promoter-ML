@@ -6,7 +6,7 @@ import sqlite3
 from . import game_calendar
 
 _SELECT = """
-    SELECT k.contract_id, k.fighter_id, k.gym_id, g.gym_name,
+    SELECT k.contract_id, k.fighter_id, k.gym_id, g.gym_name, g.country AS gym_country,
            f.first_name || ' ' || f.last_name AS fighter_name,
            k.signed_in_game_date, k.signed_real_date, k.expires_in_game_date,
            k.terminated_in_game_date, k.terminated_real_date,

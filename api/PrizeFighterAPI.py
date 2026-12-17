@@ -340,14 +340,22 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return bouts.eligible_fighters(conn, weight_class_id)
 
-    def get_championship_status(self, weight_class_id: int, red_id: int | None, blue_id: int | None) -> dict:
+    def get_championship_status(self, weight_class_id: int, red_id: int | None, blue_id: int | None,
+                                exclude_bout_id: int | None = None) -> dict:
+        """`exclude_bout_id`: the bout being edited (it doesn't block its own title slot)."""
         with self._connect() as conn:
-            return bouts.championship_status(conn, weight_class_id, red_id, blue_id)
+            return bouts.championship_status(conn, weight_class_id, red_id, blue_id, exclude_bout_id)
 
     def schedule_bout(self, bout: NewBout) -> int:
         """Schedule a bout as of the current in-game date; returns the bout_id."""
         with self._connect() as conn:
             return bouts.schedule_bout(conn, bout, game_state.get_in_game_date(conn))
+
+    def update_bout(self, bout_id: int, bout: NewBout) -> None:
+        """Change a 'scheduled' bout (date, rounds, title, corners; not the division) as of the current
+        in-game date: same rules as schedule_bout, ignoring the bout itself. Overwrites; no history kept."""
+        with self._connect() as conn:
+            bouts.update_bout(conn, bout_id, bout, game_state.get_in_game_date(conn))
 
     def get_pending_bouts(self) -> list[dict]:
         with self._connect() as conn:

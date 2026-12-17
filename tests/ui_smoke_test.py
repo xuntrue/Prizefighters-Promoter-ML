@@ -57,6 +57,8 @@ def main() -> int:
             names.append(name)
         print(f"OK: built and refreshed {len(names)} tabs: {', '.join(names)}")
         check_schedule_filters(window.pages["Schedule Bouts"], api, world, W)
+        check_schedule_gyms(window.pages["Schedule Bouts"], api, world, W)
+        check_schedule_edit(window.pages["Schedule Bouts"], api, world, W, main_bout)
         check_prefight_only_tomorrow(window.pages["Pre-fight Data"], api, world, (main_bout, under, prelim))
         check_prefight_tendencies(window.pages["Pre-fight Data"], api, main_bout)
         check_prefight_profile(window.pages["Pre-fight Data"], api, main_bout)
@@ -68,6 +70,84 @@ def main() -> int:
         return 0
     finally:
         world.close()
+
+
+def check_schedule_edit(tab, api, world, welterweight: int, carded_bout: int) -> None:
+    """Edit selected bout loads a scheduled bout into the form; Save changes updates it; Discard leaves it;
+    Swap corners swaps; a bout on a card can't be edited."""
+    from PySide6.QtCore import Qt
+    red, blue, stand_in = world.fighter("US"), world.fighter("GB"), world.fighter("MX")
+    later = world.saturday + timedelta(days=7)
+    bout_id = api.schedule_bout(NewBout(welterweight, red, blue, later, 6))
+    tab.refresh()
+
+    def select(wanted: int) -> None:
+        for r in range(tab.table.rowCount()):
+            if tab.table.item(r, 0).data(Qt.ItemDataRole.UserRole) == wanted:
+                tab.table.selectRow(r)
+                tab._on_bout_selected()
+                return
+        raise AssertionError(f"bout #{wanted} not listed")
+
+    select(carded_bout)
+    assert not tab.edit_bout_button.isEnabled()                  # on a card: take it off first
+    select(bout_id)
+    assert tab.edit_bout_button.isEnabled()
+    tab.edit_bout_button.click()
+    assert tab.schedule_button.text() == "Save changes" and tab.clear_button.text() == "Discard changes"
+    assert not tab.weight_class.isEnabled()
+    assert (tab.red.currentData(), tab.blue.currentData(), tab.rounds.currentData()) == (red, blue, 6)
+    assert tab.bout_date.currentData() == later.isoformat()
+    tab.blue.setCurrentIndex(tab.blue.findData(stand_in))
+    tab.rounds.setCurrentIndex(tab.rounds.findData(8))
+    tab.schedule_button.click()                                  # confirm pop-up auto-accepted in the fake
+    saved = next(b for b in api.get_pending_bouts() if b["bout_id"] == bout_id)
+    assert (saved["blue_fighter_id"], saved["scheduled_rounds"]) == (stand_in, 8), saved
+    assert tab.schedule_button.text() == "Schedule bout" and tab.weight_class.isEnabled()
+    assert tab.message_label.text().startswith(f"Saved bout #{bout_id}"), tab.message_label.text()
+
+    select(bout_id)
+    tab.edit_bout_button.click()
+    tab.swap_button.click()
+    assert (tab.red.currentData(), tab.blue.currentData()) == (stand_in, red)
+    tab.clear_button.click()                                     # Discard changes
+    kept = next(b for b in api.get_pending_bouts() if b["bout_id"] == bout_id)
+    assert (kept["red_fighter_id"], kept["blue_fighter_id"]) == (red, stand_in)
+    assert tab.schedule_button.text() == "Schedule bout" and "Discarded" in tab.message_label.text()
+    api.cancel_bout(bout_id)                                     # leave the rest of the smoke test as it was
+    tab.refresh()
+    print("OK: schedule edit: load a scheduled bout, Save changes (replacement + rounds), Swap corners, Discard; carded bouts locked.")
+
+
+def check_schedule_gyms(tab, api, world, welterweight: int) -> None:
+    """The Gym row (name, end date when it ends soon, '-' without a contract) and GYM_POLICY."""
+    import ui.tabs.schedule_bouts_tab as schedule
+    from PySide6.QtWidgets import QMessageBox
+    a, b, c = world.fighter("US"), world.fighter("GB"), world.fighter("MX")
+    gym = api.create_gym(NewGym("Shared Gym", "US", "Jab", 5, 5, 5))
+    api.sign_contract(a, gym, date(2027, 2, 1))     # ends within GYM_ENDING_MONTHS of 7 Dec 2026
+    api.sign_contract(b, gym, date(2028, 5, 1))
+    tab.refresh()
+    tab.weight_class.setCurrentIndex(tab.weight_class.findData(welterweight))
+    tab.bout_date.setCurrentIndex(0)
+    tab.red.setCurrentIndex(tab.red.findData(a))
+    tab.blue.setCurrentIndex(tab.blue.findData(b))
+    assert "Shared Gym" in tab._red_stats["gym"].text() and "(01 Feb 2027)" in tab._red_stats["gym"].text()
+    assert "Shared Gym" in tab._blue_stats["gym"].text() and "2028" not in tab._blue_stats["gym"].text()
+    assert "can't be booked" in tab.gym_note.text(), tab.gym_note.text()
+    before, calls = len(api.get_pending_bouts()), len(QMessageBox.calls)
+    tab._schedule_bout()                                         # refused with the policy on
+    assert len(api.get_pending_bouts()) == before and "same gym" in QMessageBox.calls[calls][2]
+    tab.blue.setCurrentIndex(tab.blue.findData(c))
+    assert tab._blue_stats["gym"].text() == "Gym: -" and tab.gym_note.text() == ""
+    schedule.GYM_POLICY = False
+    try:
+        tab.blue.setCurrentIndex(tab.blue.findData(b))
+        assert "can't" not in tab.gym_note.text() and "Shared Gym" in tab.gym_note.text()
+    finally:
+        schedule.GYM_POLICY = True
+    tab._reset_form()
+    print("OK: schedule gyms: gym row (end date when ending soon, '-' without), same-gym note, GYM_POLICY refuses.")
 
 
 def check_schedule_filters(tab, api, world, welterweight: int) -> None:
