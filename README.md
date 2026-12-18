@@ -52,7 +52,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 | Pre-fight profile (tale of the tape, per bout; append-only) | Done: read from the database and saved with the pre-fight data |
 | Bout -> pre-fight link (`bout_prefight`) | Done: every saved bout points at the exact rows it used per fighter (new or reused) |
 | Recording fight **results** (the `completed` stage) | Done: SPECTATE / TOTAL / SIMULATED, scorecards, punch statistics, aftermath; records updated. **Belts are not changed by results yet** (section 12) |
-| **Analysis** (`analysis/`, printed to the terminal, read-only) | Done: fighters signed, bout results, rankings vs fighters, pre-fight data, championship lineage. Chosen in `main.py` and `analysis/run_analysis.py` (section 3) |
+| **Analysis** (`analysis/`, printed to the terminal, read-only) | Done: fighters signed, bout results, rankings vs fighters, pre-fight data, championship lineage, and **real-world CompuBox punch statistics** (PDF reports in `data/real-world-data/compubox/`). Chosen in `main.py` and `analysis/run_analysis.py` (section 3) |
 
 **The user's real database** has 104 fighters signed in earlier versions. Their career statistics were deliberately not back-filled, and some of their dates may not be valid game dates (the calendar rules came later). The code tolerates both.
 
@@ -60,9 +60,9 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 
 ## 3. Environment and commands
 
-- Python 3.10+ (the code uses `X | None` annotations; the user's tracebacks look like Python 3.13), PySide6, SQLite 3.24+ (upserts). Install PySide6 for the tracker (`pip install PySide6`) and pandas for the analysis (`pip install pandas`; used by `analysis/formatter.distribution`).
+- Python 3.10+ (the code uses `X | None` annotations; the user's tracebacks look like Python 3.13), PySide6, SQLite 3.24+ (upserts). Install PySide6 for the tracker (`pip install PySide6`), and pandas and pypdf for the analysis (`pip install pandas pypdf`; pandas for `analysis/formatter.distribution`, pypdf to read the CompuBox PDFs).
 - Run the program from the project folder: `python main.py`. At the bottom of `main.py`, keep exactly one of the two lines: `sys.exit(run_application())` (the tracker, to record data) or `sys.exit(run_analysis())` (print the analysis).
-- **Analysis:** `analysis/run_analysis.py` lists the sub-analyses in `ANALYSES`; comment out the ones you don't want. Also runnable as `python -m analysis.run_analysis`; save a report with `python main.py > report.txt`. It reads `data/prizefighters.db` **read-only** and refuses a database at another schema version (open the tracker once to upgrade it first).
+- **Analysis:** `analysis/run_analysis.py` lists the sub-analyses in `ANALYSES`; comment out the ones you don't want. Also runnable as `python -m analysis.run_analysis`; save a report with `python main.py > report.txt`. It reads `data/prizefighters.db` **read-only** and refuses a database at another schema version (open the tracker once to upgrade it first); then only the analyses that don't need it (CompuBox) run. **CompuBox:** put the PDF reports downloaded from compuboxdata.com in `data/real-world-data/compubox/`; every one is read each run (a file that isn't a readable report is listed and skipped, inconsistent numbers are listed as warnings). The header's date is read as MM/DD/YY and the first name in the result line as the winner (no winner for a draw or no contest). A stoppage's unfought rounds (`-/-`) are left out but counted as scheduled (rounds show as fought/scheduled, e.g. 3/12), and a name CompuBox wraps over two lines (`VALENZUELA` / `JR`) is joined.
 - The `data/` folder (user-owned) holds `countries.csv`, `country_flags/<A2>.png`, `arenas.csv` and the generated `prizefighters.db`. Suggest `data/*.db` in `.gitignore`.
 - Tests (no PySide6, no display, never touch `data/`):
 
@@ -79,6 +79,7 @@ python tests/test_post_bout.py                 # 7 cases: career statistics and 
 python tests/test_analysis.py                  # 10 cases: builds a small league, runs every analysis, read-only, empty DB
 python tests/test_belt_history.py              # 9 cases: belt history, no vacating on a Saturday, reigns, upgrades from v18 and v1
 python tests/test_update_bout.py               # 7 cases: changing a scheduled bout (date, rounds, corners, title slot, rules)
+python tests/test_compubox.py                  # 11 cases: CompuBox reports (invented ones): parsing, early stoppages ('-/-'), wrapped names, checks, bad files
 PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refreshes every tab with a fake Qt
 # Windows PowerShell:  $env:PYTHONPATH = "tests/fake_qt"; python tests/ui_smoke_test.py
 ```
@@ -96,7 +97,9 @@ Prizefighters-Promoter-ML/
 │   ├── common.py            read-only connection + version check, shared queries (completed bouts, punch totals,
 │   │                        pre-fight sheets), small statistics (describe, "did the higher value win" edges)
 │   ├── formatter.py         printing: title, subtitle, note, histogram (optional %), table, distribution (pandas)
-│   └── fighters.py, results.py, rankings.py, prefight.py, lineage.py      one sub-analysis each, run(conn)
+│   ├── fighters.py, results.py, rankings.py, prefight.py, lineage.py      one sub-analysis each, run(conn)
+│   └── compubox.py          real-world CompuBox PDFs: parse + check (parse_report, load_fights), fighter_rounds()
+│                            (one row per fighter per round, for comparing with the game later), and run()
 ├── README.md                this file
 ├── api/                     everything except windows
 │   ├── documentation.md     API reference (read it before changing the API)
