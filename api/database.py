@@ -41,7 +41,9 @@ DB_FILENAME = "prizefighters.db"
 #  17: + bout_results, bout_scorecards, bout_punch_stats, bout_aftermath
 #  18: + bout_results.draw_type (a draw is a unanimous, split or majority decision)
 #  19: + belt_history (every CROWNED / VACATED, with both dates; current champions back-filled as inferred)
-SCHEMA_VERSION = 19
+#  20: + belt_history.bout_id (the title bout behind a change); title-bout winners crowned (results now crown;
+#      before v20 they didn't, so earlier winners are crowned from the results: _crown_past_title_winners)
+SCHEMA_VERSION = 20
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -91,6 +93,8 @@ CREATE TABLE IF NOT EXISTS belt_history (
 )
 """
 _BELT_HISTORY_INDEX = "CREATE INDEX IF NOT EXISTS idx_belt_history_class ON belt_history (weight_class_id, belt_event_id)"
+# Version 20 (added by ALTER TABLE in new databases too, so both schemas match): the title bout behind a change.
+_BELT_BOUT_SQL = "ALTER TABLE belt_history ADD COLUMN bout_id INTEGER REFERENCES bouts (bout_id)"
 
 # Stages: scheduled -> evented -> meta -> completed. Later stages will add their own data.
 _BOUTS_SQL = """
@@ -648,6 +652,8 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_BELT_HISTORY_INDEX};
 
+{_BELT_BOUT_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -785,6 +791,10 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         conn.execute(_BELT_HISTORY_SQL)
         conn.execute(_BELT_HISTORY_INDEX)
         _backfill_belt_history(conn)
+    if version < 20:
+        if "bout_id" not in {row[1] for row in conn.execute("PRAGMA table_info(belt_history)")}:
+            conn.execute(_BELT_BOUT_SQL)          # (skipped only when a test fakes an older version number)
+        _crown_past_title_winners(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -813,6 +823,50 @@ def _backfill_belt_history(conn: sqlite3.Connection) -> None:
             "in_game_date, real_date, inferred) VALUES (?, ?, ?, 'CROWNED', NULL, ?, ?, 1)",
             (weight_class_id, name, fighter_id, in_game, real),
         )
+
+
+def _crown_past_title_winners(conn: sqlite3.Connection) -> None:
+    """Version 20: before v20 a title bout's result didn't crown its winner, so a belt won in the ring could still
+    be vacant. For each division whose belt is VACANT and which has NO belt history yet (so nothing set by hand is
+    overridden), replay its completed title bouts in date order: each winner other than the holder is CROWNED
+    (the holder they beat VACATED, REPLACED), linked to the bout and dated the bout day (real date: when the result
+    was saved); a draw changes nothing. The last winner becomes champion, unless they have retired since: then
+    their reign ends VACATED (RETIRED) on their retirement date and the belt stays vacant. Only adds rows."""
+    divisions = conn.execute(
+        "SELECT c.weight_class_id, w.name FROM champion c JOIN weight_classes w ON w.weight_class_id = c.weight_class_id "
+        "WHERE c.fighter_id IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM belt_history h WHERE h.weight_class_id = c.weight_class_id)"
+    ).fetchall()
+
+    def log(weight_class_id, name, fighter_id, event, reason, in_game, real, bout_id):
+        conn.execute(
+            "INSERT INTO belt_history (weight_class_id, weight_class_name, fighter_id, event, reason, in_game_date, "
+            "real_date, inferred, bout_id) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+            (weight_class_id, name, fighter_id, event, reason, in_game, real, bout_id),
+        )
+
+    for weight_class_id, name in divisions:
+        holder = None
+        for bout_id, bout_date, winner, real in conn.execute(
+            "SELECT b.bout_id, b.bout_date, r.winner_fighter_id, r.recorded_real_date FROM bouts b "
+            "JOIN bout_results r ON r.bout_id = b.bout_id WHERE b.weight_class_id = ? AND b.is_championship = 1 "
+            "ORDER BY b.bout_date, b.bout_id", (weight_class_id,)
+        ).fetchall():
+            if winner is None or winner == holder:
+                continue                                    # a draw, or a defence: no change
+            if holder is not None:
+                log(weight_class_id, name, holder, "VACATED", "REPLACED", bout_date, real, bout_id)
+            log(weight_class_id, name, winner, "CROWNED", None, bout_date, real, bout_id)
+            holder = winner
+        if holder is None:
+            continue
+        retired = conn.execute(
+            "SELECT retired_in_game_date, retired_real_date FROM fighters WHERE fighter_id = ?", (holder,)
+        ).fetchone()
+        if retired[0] is not None:
+            log(weight_class_id, name, holder, "VACATED", "RETIRED", retired[0], retired[1], None)
+        else:
+            conn.execute("UPDATE champion SET fighter_id = ? WHERE weight_class_id = ?", (holder, weight_class_id))
 
 
 def _check_columns(conn: sqlite3.Connection) -> None:

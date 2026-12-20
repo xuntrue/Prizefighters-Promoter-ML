@@ -38,7 +38,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 | Area | Status |
 |---|---|
 | Signing fighters, editing, retiring, vacating belts | Done |
-| Weight classes (user-defined), belts, championships rules | Done (belts change only by vacating/retiring; crowning needs results, see below). Every belt change is logged in `belt_history` with both dates (v19); no vacating on a Saturday |
+| Weight classes (user-defined), belts, championships rules | Done. A title bout's result crowns its winner (v20); belts also change by vacating/retiring. Every belt change is logged in `belt_history` with both dates (and the bout, when won or lost in the ring); no vacating on a Saturday |
 | Gyms and fighter-gym contracts (sign in Gyms tab, terminate in Edit Fighters) | Done |
 | In-game calendar (Mon/Fri/Sat only, 28-day months) and in-game date setting | Done: **Next day** button top right (checked), any date in Settings (unchecked) |
 | Scheduling bouts, assembling cards (order, headline, slogan, venue choice) | Done |
@@ -51,7 +51,7 @@ Key vocabulary: a **fighter** signs with the promotion; a **gym** trains and pro
 | Pre-fight data tab | Done: navigator, all five sections (Profile, Attributes, Skills, Tendencies, Career statistics) with indicators, Clear and Save (all sections of both fighters in one transaction). The bout does not yet move to `meta` after saving (section 12). |
 | Pre-fight profile (tale of the tape, per bout; append-only) | Done: read from the database and saved with the pre-fight data |
 | Bout -> pre-fight link (`bout_prefight`) | Done: every saved bout points at the exact rows it used per fighter (new or reused) |
-| Recording fight **results** (the `completed` stage) | Done: SPECTATE / TOTAL / SIMULATED, scorecards, punch statistics, aftermath; records updated. **Belts are not changed by results yet** (section 12) |
+| Recording fight **results** (the `completed` stage) | Done: SPECTATE / TOTAL / SIMULATED, scorecards, punch statistics, aftermath; records updated. **a title bout crowns its winner** (a defence or a draw leaves the champion) |
 | **Analysis** (`analysis/`, printed to the terminal, read-only) | Done: fighters signed, bout results, rankings vs fighters, pre-fight data, championship lineage, and **real-world CompuBox punch statistics** (PDF reports in `data/real-world-data/compubox/`). Chosen in `main.py` and `analysis/run_analysis.py` (section 3) |
 
 **The user's real database** has 104 fighters signed in earlier versions. Their career statistics were deliberately not back-filled, and some of their dates may not be valid game dates (the calendar rules came later). The code tolerates both.
@@ -75,9 +75,9 @@ python tests/test_profiles.py                  # 12 profile cases: what is read,
 python tests/test_bout_prefight.py             # 9 cases: linking a bout to the rows used, reuse, re-saving, back-fill
 python tests/test_results.py                   # 20 cases: card verdicts, the three modes, every rule, records, upgrades
 python tests/test_advance.py                   # 6 cases: what blocks the Next day button
-python tests/test_post_bout.py                 # 9 cases: career statistics, tendencies and skills (XP) written after a bout
+python tests/test_post_bout.py                 # 12 cases: career statistics, tendencies and skills (XP) written after a bout
 python tests/test_analysis.py                  # 10 cases: builds a small league, runs every analysis, read-only, empty DB
-python tests/test_belt_history.py              # 9 cases: belt history, no vacating on a Saturday, reigns, upgrades from v18 and v1
+python tests/test_belt_history.py              # 12 cases: belt history, no vacating on a Saturday, reigns, title bouts crowning, upgrades from v19, v18 and v1
 python tests/test_update_bout.py               # 7 cases: changing a scheduled bout (date, rounds, corners, title slot, rules)
 python tests/test_compubox.py                  # 11 cases: CompuBox reports (invented ones): parsing, early stoppages ('-/-'), wrapped names, checks, bad files
 PYTHONPATH=tests/fake_qt python tests/ui_smoke_test.py       # builds and refreshes every tab with a fake Qt
@@ -104,7 +104,7 @@ Prizefighters-Promoter-ML/
 ├── api/                     everything except windows
 │   ├── documentation.md     API reference (read it before changing the API)
 │   ├── PrizeFighterAPI.py   THE FACADE: the only module the UI imports
-│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 19), seeds
+│   ├── database.py          paths, connections, full schema, migrations (SCHEMA_VERSION = 20), seeds
 │   ├── game_calendar.py     pure calendar rules
 │   ├── game_state.py        the current in-game date
 │   ├── countries.py, arenas.py        CSV loading and syncing
@@ -186,7 +186,7 @@ Career statistics, tendencies, skills and attributes belong to the **fighter** a
 - **Scorecards:** 3 judges, 10-point must (each round 0-10, one fighter scores 10). Only **completed** rounds: all for a decision, rounds 1..N-1 for a stoppage in round N (none for round 1). For decisions the cards must agree: UD 3-0, SD 2-1, MD 2-0 with one even, and for draws the kind of draw above. Stoppages don't need to agree. **Knockdowns decide a scored round** (SPECTATE): if one fighter went down n more times than the other in a round, every judge must score it 10-8 (n = 1) or 10-7 (n = 2) to the other fighter; equal numbers cancel out. The stopped round of a KO/TKO isn't scored, so it isn't checked, and TOTAL mode can't be checked round by round.
 - **Punch statistics:** per fighter, every round reached (the stoppage round too): landed and thrown for jab, cross, lead hook, rear hook, lead uppercut, rear uppercut, head, body, counter (landed <= thrown, per round), and times **knocked down**. Every punch has one type and one target, so per round (or in the totals) **jab + cross + lead hook + rear hook + lead uppercut + rear uppercut = head + body**, for landed and for thrown; counter is in neither sum. The 3 knockdown rule needs the loser down 3+ times in the final round.
 - **Aftermath:** per fighter: prize money 0-1000, fans (the fighter's **new total** fan count, not the gain) and XP gained (>= 0), change of the five whole-bout tendencies (any whole number, default 0).
-- **After saving (SPECTATE/TOTAL):** new career statistics, tendencies and **skills** records per fighter (when the Friday pre-fight data is still the newest). Skills get the XP gained: a full bar is allowed, XP past it levels the fighter up and carries over (level 2 with 50 XP + 300 -> level 3 with 50), level 10 stays at 1000/1000, traits are unchanged; no XP, no new record. The save message lists what was written or skipped.
+- **After saving (SPECTATE/TOTAL):** new career statistics, tendencies and **skills** records per fighter, each built on the fighter's newest record of that kind, **but only if it is current**: after an earlier recorded bout it must be dated from that bout up to the day before this one (a record the Friday pre-fight save reused unchanged counts as confirmed then); a fighter with no earlier recorded bout (debut, or signed before results were tracked) always gets them (a true debut with no record starts from zero; tendencies need a record). Skills get the XP gained: a full bar is allowed, XP past it levels the fighter up and carries over (level 2 with 50 XP + 300 -> level 3 with 50), level 10 stays at 1000/1000, traits are unchanged. Tendencies and skills are written even when nothing changed, so the next bout finds a current record. The save message lists what was written or skipped, and why.
 - **Saving** updates both professional records (win + KO win for KO/TKO, loss, or a draw each) and completes the bout, in one transaction.
 - **After the bout** (SPECTATE/TOTAL only), in the same transaction, each fighter gets a new **career statistics** record: thrown/landed + head + body, taken + the opponent's head + body landed, knockdowns + the opponent's knockdowns, times knocked down + his own, titles (title bouts, by the belt holder at the time: champion wins = defended + 1, challenger or vacant-belt winner = won + 1, draw = nothing), total fans = the aftermath's new total. And a new **tendencies** record: the five whole-bout tendencies + the aftermath changes, kept within 0-100 (no change, no new record). Only when the bout's pre-fight data was saved on the **Friday before** and the row confirmed then (written that day, or reused because unchanged) is still the fighter's newest; otherwise that update is skipped and the status line says why.
 
@@ -288,7 +288,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 7. Confirm: with no record from the last in-game year, the career statistics indicator goes green once valid numbers are entered (the current behaviour).
 8. Should skills have a floor (level, XP or traits can't go backwards from the newest record)? (The debut-fighter part of this question is settled: see section 10.)
 9. Should a successful pre-fight save move the bout `evented -> meta`? It would drop the bout from the pre-fight navigator and lock its card.
-10. What should a title bout's result do to the belt (winner crowned; a draw keeps the champion; a vacant belt stays vacant after a draw)?
+10. ~~What should a title bout's result do to the belt?~~ Done in version 20: the winner is crowned (any mode, SIMULATED too), a champion who wins keeps it, a draw changes nothing; title winners from before v20 were crowned by the upgrade.
 
 **Next steps, roughly in order:**
 1. Move the bout `evented -> meta` after a pre-fight save (question 9). New pre-fight sections, if any, go into `save_prefight_data` so a save stays one transaction.

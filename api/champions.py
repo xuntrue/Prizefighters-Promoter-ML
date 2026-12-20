@@ -64,7 +64,7 @@ def get_belt_history(conn: sqlite3.Connection, weight_class_id: int | None = Non
         """
         SELECT h.belt_event_id, h.weight_class_id, h.weight_class_name, h.fighter_id,
                f.first_name || ' ' || f.last_name AS fighter_name, h.event, h.reason,
-               h.in_game_date, h.real_date, h.inferred
+               h.in_game_date, h.real_date, h.inferred, h.bout_id
         FROM belt_history h JOIN fighters f ON f.fighter_id = h.fighter_id
         """ + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY h.belt_event_id",
         params,
@@ -101,14 +101,16 @@ def get_reigns(conn: sqlite3.Connection, today: date, weight_class_id: int | Non
     return reigns
 
 def _log(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int, event: str,
-         reason: str | None, today: date) -> None:
-    """ One belt_history row; the division's name is copied so it survives the division being deleted """
+         reason: str | None, today: date, bout_id: int | None = None) -> None:
+    """ One belt_history row; the division's name is copied so it survives the division being deleted.
+    `bout_id`: the title bout that caused it (won or lost in the ring), None for a change made by hand """
     conn.execute(
         """
-        INSERT INTO belt_history (weight_class_id, weight_class_name, fighter_id, event, reason, in_game_date, real_date)
-        SELECT weight_class_id, name, ?, ?, ?, ?, ? FROM weight_classes WHERE weight_class_id = ?
+        INSERT INTO belt_history (weight_class_id, weight_class_name, fighter_id, event, reason, in_game_date,
+                                  real_date, bout_id)
+        SELECT weight_class_id, name, ?, ?, ?, ?, ?, ? FROM weight_classes WHERE weight_class_id = ?
         """,
-        (fighter_id, event, reason, today.isoformat(), date.today().isoformat(), weight_class_id),
+        (fighter_id, event, reason, today.isoformat(), date.today().isoformat(), bout_id, weight_class_id),
     )
 
 def _holder(conn: sqlite3.Connection, weight_class_id: int) -> int | None:
@@ -118,9 +120,10 @@ def _holder(conn: sqlite3.Connection, weight_class_id: int) -> int | None:
     return row["fighter_id"]
 
 # --- UDPATE ---
-def set_champion(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int | None, today: date) -> None:
+def set_champion(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int | None, today: date,
+                 bout_id: int | None = None) -> None:
     """ Crown a fighter, or pass None to make the belt vacant (not on a Saturday). Logged in belt_history:
-    the old holder VACATED (REPLACED, or VACATED for None), the new one CROWNED. """
+    the old holder VACATED (REPLACED, or VACATED for None), the new one CROWNED; `bout_id` when a title bout did it. """
     if fighter_id is not None and conn.execute(
         "SELECT 1 FROM fighters WHERE fighter_id = ?", (fighter_id,)
     ).fetchone() is None:
@@ -131,10 +134,32 @@ def set_champion(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int
     if fighter_id is None:
         _refuse_on_saturday(today)
     if current is not None:
-        _log(conn, weight_class_id, current, "VACATED", "VACATED" if fighter_id is None else "REPLACED", today)
+        _log(conn, weight_class_id, current, "VACATED", "VACATED" if fighter_id is None else "REPLACED", today, bout_id)
     if fighter_id is not None:
-        _log(conn, weight_class_id, fighter_id, "CROWNED", None, today)
+        _log(conn, weight_class_id, fighter_id, "CROWNED", None, today, bout_id)
     conn.execute("UPDATE champion SET fighter_id = ? WHERE weight_class_id = ?", (fighter_id, weight_class_id))
+
+def crown_title_winner(conn: sqlite3.Connection, bout: sqlite3.Row, winner_id: int | None, today: date) -> str | None:
+    """ After a title bout's result (any mode): the winner holds the belt. A champion who wins keeps it (a defence),
+    a challenger who wins or the winner of a vacant belt is crowned (logged with the bout), a draw changes
+    nothing. Returns a sentence for the save message, or None for a non-title bout. """
+    if not bout["is_championship"]:
+        return None
+    weight_class_id = bout["weight_class_id"]
+    division = conn.execute("SELECT name FROM weight_classes WHERE weight_class_id = ?", (weight_class_id,)).fetchone()
+    holder = _holder(conn, weight_class_id)
+
+    def name(fighter_id: int) -> str:
+        row = conn.execute("SELECT first_name, last_name FROM fighters WHERE fighter_id = ?", (fighter_id,)).fetchone()
+        return f"{row['first_name']} {row['last_name']}"
+
+    if winner_id is None:
+        return (f"Draw: {name(holder)} keeps the {division['name']} title." if holder
+                else f"Draw: the {division['name']} title stays vacant.")
+    if winner_id == holder:
+        return f"{name(winner_id)} defends the {division['name']} title."
+    set_champion(conn, weight_class_id, winner_id, today, bout["bout_id"])
+    return f"{name(winner_id)} is the new {division['name']} champion."
 
 def vacate_belt(conn: sqlite3.Connection, weight_class_id: int, fighter_id: int, today: date) -> None:
     """ Make one belt vacant, but only if this fighter really holds it right now (and not on a Saturday) """

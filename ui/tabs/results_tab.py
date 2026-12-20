@@ -846,11 +846,11 @@ class ResultsTab(QWidget):
         if not summary:
             return ""
         names = {bout["red_fighter_id"]: bout["red_last_name"], bout["blue_fighter_id"]: bout["blue_last_name"]}
-        parts = []
+        parts = [summary["title"]] if summary.get("title") else []      # e.g. "Medina is the new Welterweight champion."
         for key, title in (("career_statistics", "Career statistics"), ("tendencies", "Tendencies"), ("skills", "Skills")):
             outcomes = summary.get(key, {})
             if outcomes and all(o == "a simulated bout records no fight data" for o in outcomes.values()):
-                return "No career statistics, tendencies or skills from a simulated bout."
+                return " ".join(parts + ["No career statistics, tendencies or skills from a simulated bout."])
             bits = [f"{names[f]} updated" if isinstance(o, int) else f"{names[f]} not updated ({o})"
                     for f, o in outcomes.items()]
             parts.append(f"{title}: {', '.join(bits)}.")

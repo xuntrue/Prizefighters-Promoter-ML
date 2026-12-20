@@ -51,7 +51,7 @@ from datetime import date
 import re
 import sqlite3
 
-from . import post_bout
+from . import champions, post_bout
 
 RECORDING_MODES = ("SPECTATE", "TOTAL", "SIMULATED")
 WIN_METHODS = ("UD", "SD", "MD", "KO", "TKO")
@@ -429,7 +429,10 @@ def record_result(conn: sqlite3.Connection, bout_id: int, result: BoutResult, to
         conn.execute("UPDATE records SET wins = wins + 1, ko_wins = ko_wins + ? WHERE fighter_id = ?",
                      (ko, result.winner_fighter_id))
         conn.execute("UPDATE records SET losses = losses + 1 WHERE fighter_id = ?", (loser,))
-    summary = post_bout.apply_post_bout_updates(conn, bout, result, today)
+    summary = post_bout.apply_post_bout_updates(conn, bout, result, today)   # reads the belt holder at fight time,
+    title = champions.crown_title_winner(conn, bout, result.winner_fighter_id, today)   # so crown only afterwards
+    if title:
+        summary["title"] = title
     conn.execute("UPDATE bouts SET status = 'completed' WHERE bout_id = ?", (bout_id,))
     return summary
 

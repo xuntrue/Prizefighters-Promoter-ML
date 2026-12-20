@@ -23,7 +23,7 @@ import traceback
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` can be imported from anywhere
 
 from api import database                                            # noqa: E402
-from api.PrizeFighterAPI import NewFighter, PrizefighterAPI         # noqa: E402
+from api.PrizeFighterAPI import BoutResult, NewBout, NewFighter, PrizefighterAPI   # noqa: E402
 from tests.helpers import World                                     # noqa: E402
 
 VERBOSE = True
@@ -187,6 +187,126 @@ def test_database_checks():
 
 
 # --------------------------------------------------------------------------- #
+# Title bouts crown their winner (version 20)
+# --------------------------------------------------------------------------- #
+CARD_DAYS = [(date(2026, 12, 7), date(2026, 12, 12)), (date(2026, 12, 14), date(2026, 12, 19)),
+             (date(2027, 1, 4), date(2027, 1, 9)), (date(2027, 1, 11), date(2027, 1, 16))]
+
+
+def title_bout(w: World, division: int, red: int, blue: int, card: int, winner: int | None) -> tuple[int, dict]:
+    """A 12-round title bout booked on CARD_DAYS[card]'s Monday and recorded (SIMULATED) on its Saturday.
+    Returns (bout_id, the post-bout summary)."""
+    monday, saturday = CARD_DAYS[card]
+    w.api.set_in_game_date(monday)
+    bout = w.api.schedule_bout(NewBout(division, red, blue, saturday, 12, True))
+    w.api.save_card(saturday, [(bout, "MAIN")], 1)
+    w.api.set_in_game_date(saturday)
+    result = BoutResult("SIMULATED", winner, "UD") if winner else BoutResult("SIMULATED", None, "DRAW", draw_type="UD")
+    return bout, w.api.record_bout_result(bout, result)
+
+
+def test_a_title_bout_crowns_its_winner():
+    """Vacant belt: A wins and is crowned (linked to the bout, dated fight night). A defends against B: no change.
+    Draw with C: A keeps it. C then beats A: A VACATED (REPLACED) and C CROWNED, both linked to that bout."""
+    w = World()
+    try:
+        a, b, c = w.fighter("US"), w.fighter("GB"), w.fighter("MX")
+        first, summary = title_bout(w, w.welterweight, a, b, 0, a)
+        say(summary["title"])
+        assert summary["title"].endswith("is the new Welterweight champion.")
+        assert w.api.get_champion(w.welterweight)["fighter_id"] == a
+        (crowned,) = w.api.get_belt_history(w.welterweight)
+        assert (crowned["event"], crowned["fighter_id"], crowned["bout_id"], crowned["in_game_date"]) == (
+            "CROWNED", a, first, "2026-12-12")
+        _, summary = title_bout(w, w.welterweight, b, a, 1, a)               # champion in the blue corner
+        say(summary["title"])
+        assert "defends" in summary["title"] and len(w.api.get_belt_history()) == 1
+        _, summary = title_bout(w, w.welterweight, a, c, 2, None)
+        say(summary["title"])
+        assert "keeps" in summary["title"] and w.api.get_champion(w.welterweight)["fighter_id"] == a
+    finally:
+        w.close()
+    w = World()
+    try:
+        a, c = w.fighter("US"), w.fighter("MX")
+        w.api.set_champion(w.welterweight, a)
+        lost, summary = title_bout(w, w.welterweight, a, c, 0, c)
+        events = [(e["event"], e["reason"], e["fighter_id"], e["bout_id"]) for e in w.api.get_belt_history()]
+        say(f"{summary['title']} {events}")
+        assert events == [("CROWNED", None, a, None), ("VACATED", "REPLACED", a, lost), ("CROWNED", None, c, lost)]
+        assert w.api.get_champion(w.welterweight)["fighter_id"] == c
+        (old, new) = w.api.get_reigns(w.welterweight)
+        assert old["end_reason"] == "REPLACED" and old["ended_in_game_date"] == "2026-12-12" and new["end_reason"] is None
+    finally:
+        w.close()
+
+
+def test_non_title_bouts_and_a_vacant_draw_crown_nobody():
+    w = World()
+    try:
+        a, b = w.fighter("US"), w.fighter("GB")
+        _, summary = title_bout(w, w.welterweight, a, b, 0, None)
+        assert summary["title"] == "Draw: the Welterweight title stays vacant."
+        w.api.set_in_game_date(date(2026, 12, 14))
+        bout = w.api.schedule_bout(NewBout(w.welterweight, a, b, date(2026, 12, 19), 10))
+        w.api.save_card(date(2026, 12, 19), [(bout, "MAIN")], 1)
+        w.api.set_in_game_date(date(2026, 12, 19))
+        summary = w.api.record_bout_result(bout, BoutResult("SIMULATED", a, "UD"))
+        assert "title" not in summary and w.api.get_champion(w.welterweight)["fighter_id"] is None
+        assert w.api.get_belt_history() == []
+    finally:
+        w.close()
+
+
+def test_upgrade_from_version_19_crowns_past_title_winners():
+    """Results recorded before v20 crowned nobody. On upgrade, each vacant division without belt history replays
+    its title bouts: welterweight A, then B beats A -> B champion (A REPLACED); middleweight C won then retired ->
+    C's reign ends RETIRED, belt vacant; a division whose belt was vacated by hand (it has history) is left alone."""
+    w = World()
+    try:
+        a, b = w.fighter("US"), w.fighter("GB")
+        middle = middleweight(w)
+        c, d = (w.api.sign_fighter(NewFighter("Test", f"Mid{n}", "Town", "US", date(1995, 1, n), 160, 72,
+                                              "Orthodox", "Brawler")) for n in (1, 2))
+        first, _ = title_bout(w, w.welterweight, a, b, 0, a)
+        second, _ = title_bout(w, w.welterweight, a, b, 1, b)
+        title_bout(w, middle, c, d, 2, c)                                        # Saturday 9 Jan
+        w.api.set_in_game_date(date(2027, 1, 11))
+        w.api.retire_fighter(c)                                                  # Monday 11 Jan (vacates; logged)
+        extra = w.api.get_weight_class_for(135)["weight_class_id"]              # lightweight
+        e, f = (w.api.sign_fighter(NewFighter("Test", f"Light{n}", "Town", "US", date(1995, 2, n), 135, 70,
+                                              "Orthodox", "Brawler")) for n in (1, 2))
+        title_bout(w, extra, e, f, 3, e)                                         # Saturday 16 Jan
+        w.api.set_in_game_date(date(2027, 1, 18))
+        w.api.vacate_belt(extra, e)                                              # by hand: keep it vacant
+        with sqlite3.connect(w.api._db_path) as conn:                           # back to what v19 would have
+            conn.execute("DELETE FROM belt_history WHERE weight_class_id <> ?", (extra,))
+            conn.execute("UPDATE belt_history SET bout_id = NULL")
+            conn.execute("UPDATE champion SET fighter_id = NULL")
+            conn.execute("ALTER TABLE belt_history DROP COLUMN bout_id")
+            conn.execute("PRAGMA user_version = 19")
+        _reopen_and_compare(w, "from v19")
+        welter = [(e_["event"], e_["reason"], e_["fighter_id"], e_["bout_id"], e_["in_game_date"])
+                  for e_ in w.api.get_belt_history(w.welterweight)]
+        middle_history = [(e_["event"], e_["reason"], e_["fighter_id"], e_["in_game_date"])
+                          for e_ in w.api.get_belt_history(middle)]
+        say(f"welterweight: {welter}")
+        say(f"middleweight: {middle_history}")
+        assert welter == [("CROWNED", None, a, first, "2026-12-12"), ("VACATED", "REPLACED", a, second, "2026-12-19"),
+                          ("CROWNED", None, b, second, "2026-12-19")]
+        assert w.api.get_champion(w.welterweight)["fighter_id"] == b
+        assert middle_history == [("CROWNED", None, c, "2027-01-09"), ("VACATED", "RETIRED", c, "2027-01-11")]
+        assert w.api.get_champion(middle)["fighter_id"] is None
+        assert w.api.get_champion(extra)["fighter_id"] is None                   # vacated by hand: untouched
+        assert [x["event"] for x in w.api.get_belt_history(extra)] == ["CROWNED", "VACATED"]
+        with sqlite3.connect(w.api._db_path) as conn:
+            real = conn.execute("SELECT recorded_real_date FROM bout_results WHERE bout_id = ?", (first,)).fetchone()[0]
+        assert w.api.get_belt_history(w.welterweight)[0]["real_date"] == real    # when the result was saved
+    finally:
+        w.close()
+
+
+# --------------------------------------------------------------------------- #
 # Upgrading an existing database
 # --------------------------------------------------------------------------- #
 def _reopen_and_compare(w: World, label: str) -> None:
@@ -200,7 +320,7 @@ def _reopen_and_compare(w: World, label: str) -> None:
             fresh = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL").fetchall())
     same = all(upgraded.get(n) == fresh[n] for n in ("belt_history", "idx_belt_history_class"))
     say(f"{label}: now version {version}; belt_history identical to a fresh database: {same}")
-    assert version == database.SCHEMA_VERSION >= 19 and same
+    assert version == database.SCHEMA_VERSION >= 20 and same
 
 
 def test_upgrade_from_version_18_back_fills_current_champions():
