@@ -21,7 +21,7 @@ Pre-fight form rules (the Skills indicator), the same as for tendencies:
 """
 
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 
 import sqlite3
@@ -87,6 +87,28 @@ class Skills:
     traits: tuple[SignatureTrait | None, ...] = field(default_factory=_no_traits)
 
 
+def gain_xp(skills: Skills, gained: int) -> Skills:
+    """`skills` after `gained` XP; signature traits are untouched.
+
+    The bar at a level holds 0..max_xp_for_level(level) XP (a full bar is allowed). XP that goes PAST the end of
+    the bar levels the fighter up by one and carries the rest over (repeating for big gains): at level 0
+    (bar 100) with 80 XP, +50 -> 130 -> level 1 with 30 XP. Reaching MAX_LEVEL leaves the bar full (any extra
+    is lost); a fighter already at MAX_LEVEL is unchanged.
+    """
+    if gained < 0:
+        raise ValueError("XP gained can't be negative.")
+    level, xp = skills.level, skills.xp
+    if level >= MAX_LEVEL:
+        return skills
+    xp += gained
+    while level < MAX_LEVEL and xp > max_xp_for_level(level):
+        xp -= max_xp_for_level(level)
+        level += 1
+    if level == MAX_LEVEL:
+        xp = xp_bar_length(MAX_LEVEL)
+    return replace(skills, level=level, xp=xp)
+
+
 def _whole(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -128,7 +150,7 @@ def _to_row(skills: Skills) -> tuple:
     return tuple(values)
 
 
-def _from_row(row: sqlite3.Row) -> Skills:
+def from_row(row: sqlite3.Row) -> Skills:
     traits = tuple(
         None if row[f"trait_{n}"] is None
         else SignatureTrait(row[f"trait_{n}"], row[f"trait_{n}_level"], row[f"trait_{n}_xp"])
@@ -168,7 +190,7 @@ def _newest_row(conn: sqlite3.Connection, fighter_id: int) -> sqlite3.Row | None
 def get_latest(conn: sqlite3.Connection, fighter_id: int) -> Skills | None:
     """The fighter's newest snapshot, or None if none was ever recorded."""
     row = _newest_row(conn, fighter_id)
-    return _from_row(row) if row else None
+    return from_row(row) if row else None
 
 
 def get_history(conn: sqlite3.Connection, fighter_id: int) -> list[dict]:
@@ -201,7 +223,7 @@ def prefight_baseline(conn: sqlite3.Connection, fighter_id: int, today: date) ->
     if row is None:
         return SkillsBaseline(Skills(), False, None, debut)
     recent = row["recorded_in_game_date"] >= game_calendar.one_year_before(today).isoformat()
-    return SkillsBaseline(_from_row(row) if recent else Skills(), recent, row["recorded_in_game_date"], debut)
+    return SkillsBaseline(from_row(row) if recent else Skills(), recent, row["recorded_in_game_date"], debut)
 
 
 def evaluate_update(baseline: SkillsBaseline, current: Skills) -> dict:

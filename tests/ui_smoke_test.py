@@ -133,6 +133,12 @@ def check_schedule_gyms(tab, api, world, welterweight: int) -> None:
     tab.red.setCurrentIndex(tab.red.findData(a))
     tab.blue.setCurrentIndex(tab.blue.findData(b))
     assert "Shared Gym" in tab._red_stats["gym"].text() and "(01 Feb 2027)" in tab._red_stats["gym"].text()
+    # star rating: a has no attributes yet; give b a record of 63 points -> 3.6 stars
+    assert tab._red_stars.value is None and tab._red_star_note.text() == "no attributes yet"
+    api.add_attributes(b, Attributes(*[6.0] * 5, *[5.5] * 6))
+    tab._update_comparison()
+    assert abs(tab._blue_stars.value - 3.6) < 1e-9 and tab._blue_star_note.text() == ""
+    assert tab._blue_stars.toolTip().startswith("3.60 of 6 stars (60%")
     assert "Shared Gym" in tab._blue_stats["gym"].text() and "2028" not in tab._blue_stats["gym"].text()
     assert "can't be booked" in tab.gym_note.text(), tab.gym_note.text()
     before, calls = len(api.get_pending_bouts()), len(QMessageBox.calls)

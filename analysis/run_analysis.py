@@ -24,7 +24,7 @@ ANALYSES = [
     ("Rankings and fighters", rankings.run),
     ("Pre-fight data",        prefight.run),
     ("Championship lineage",  lineage.run),
-    #("CompuBox (real world)", compubox.run),
+    ("CompuBox (real world)", compubox.run),
 ]
 
 

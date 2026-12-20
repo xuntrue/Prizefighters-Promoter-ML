@@ -4,7 +4,7 @@ A result can only be recorded on the day of the bout (the in-game date must equa
 for a bout that is on a card and not completed yet. Saving it, in one transaction:
 * stores the result, and (depending on the recording mode) the scorecards, punch statistics and aftermath;
 * updates both fighters' professional records (win/KO win/loss/draw);
-* writes each fighter's new career statistics and tendencies records from the bout (SPECTATE/TOTAL, when the
+* writes each fighter's new career statistics, tendencies and skills (XP) records from the bout (SPECTATE/TOTAL, when the
   Friday pre-fight data is still the newest: see api/post_bout.py);
 * moves the bout to `completed`.
 
@@ -367,9 +367,9 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
 # Saving
 # --------------------------------------------------------------------------- #
 def record_result(conn: sqlite3.Connection, bout_id: int, result: BoutResult, today: date) -> dict:
-    """Validate and save a result, update both records, write the post-bout career statistics and tendencies
-    (api/post_bout.py), complete the bout. One transaction (the caller's). Returns the post-bout summary:
-    `{career_statistics: {fighter_id: new id or skip reason}, tendencies: {...}}`."""
+    """Validate and save a result, update both records, write the post-bout career statistics, tendencies and
+    skills (api/post_bout.py), complete the bout. One transaction (the caller's). Returns the post-bout summary:
+    `{career_statistics: {fighter_id: new id or skip reason}, tendencies: {...}, skills: {...}}`."""
     bout = _bout(conn, bout_id)
     if bout is None:
         raise ValueError(f"Bout #{bout_id} does not exist.")

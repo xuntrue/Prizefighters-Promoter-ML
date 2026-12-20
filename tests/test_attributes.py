@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` can
 
 from api import database                                            # noqa: E402
 from api.PrizeFighterAPI import (                                   # noqa: E402
-    ATTRIBUTE_FIELDS, PHYSICAL_ATTRIBUTE_FIELDS, PUNCH_ATTRIBUTE_FIELDS, Attributes, PrizefighterAPI, Skills,
-    attribute_field,
+    ATTRIBUTE_FIELDS, MAX_STARS, PHYSICAL_ATTRIBUTE_FIELDS, PUNCH_ATTRIBUTE_FIELDS, Attributes, PrizefighterAPI,
+    Skills, attribute_field, star_rating,
 )
 from tests.helpers import World                                     # noqa: E402
 
@@ -64,6 +64,16 @@ def test_fields_follow_the_two_label_lists():
     say(f"fields: {', '.join(ATTRIBUTE_FIELDS)}")
     assert ATTRIBUTE_FIELDS == tuple(attribute_field(x) for x in PHYSICAL_ATTRIBUTE_FIELDS + PUNCH_ATTRIBUTE_FIELDS)
     assert len(ATTRIBUTE_FIELDS) == 11 and Attributes() == Attributes(*([0.5] * 11))
+
+
+def test_star_rating():
+    """Sum of the 11 attributes / 17.5, capped at 6 (not rounded): FIT sums to 67.5 -> 3.857 stars."""
+    assert abs(star_rating(FIT) - 67.5 / 17.5) < 1e-9
+    assert abs(star_rating(Attributes()) - 11 * 0.5 / 17.5) < 1e-9                      # a new fighter: 0.31 stars
+    assert 5.97 < star_rating(Attributes(*[9.5] * 11)) < MAX_STARS                     # 104.5 -> 5.97: just short
+    assert abs(star_rating(Attributes(*[9.5] * 10, 10.0)) - 105 / 17.5) < 1e-9           # 105 points = exactly 6
+    assert star_rating(Attributes(*[10.0] * 11)) == MAX_STARS                            # 110 / 17.5 = 6.29, capped
+    say(f"FIT {star_rating(FIT):.3f}, new fighter {star_rating(Attributes()):.3f}, all 10s {star_rating(Attributes(*[10.0] * 11))}")
 
 
 def test_value_rules():

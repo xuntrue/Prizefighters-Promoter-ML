@@ -1,4 +1,4 @@
-"""After a bout: new career statistics and tendencies records from what happened in it.
+"""After a bout: new career statistics, tendencies and skills records from what happened in it.
 
 When a result is saved in SPECTATE or TOTAL mode (SIMULATED records no fight data), each fighter gets:
 
@@ -10,7 +10,10 @@ When a result is saved in SPECTATE or TOTAL mode (SIMULATED records no fight dat
     wins -> titles won + 1; vacant belt -> the winner's titles won + 1; a draw changes neither;
   - total fans: the new total from the aftermath (it can go down as well as up);
 * a new TENDENCIES record = the record confirmed at the pre-fight save, with the five whole-bout tendencies
-  moved by the aftermath's changes (kept within 0-100); the half-specific ones carry over unchanged.
+  moved by the aftermath's changes (kept within 0-100); the half-specific ones carry over unchanged;
+* a new SKILLS record = the record confirmed at the pre-fight save plus the aftermath's XP (skills.gain_xp):
+  XP past the end of the level's bar levels the fighter up and carries over; traits are unchanged. No XP
+  gained (or already at the top level) -> no new record.
 
 Only when the starting point is known to be current: the bout's pre-fight data was saved on the FRIDAY
 BEFORE the bout (its `bout_prefight` row is dated that Friday), and the row confirmed then (written that
@@ -24,7 +27,7 @@ from datetime import date, timedelta
 
 import sqlite3
 
-from . import career_statistics, tendencies
+from . import career_statistics, skills, tendencies
 from .career_statistics import CareerStatistics
 from .tendencies import TENDENCY_MAX, TENDENCY_MIN, Tendencies
 
@@ -61,14 +64,15 @@ def _starting_point(conn: sqlite3.Connection, bout: sqlite3.Row, fighter_id: int
 
 
 def apply_post_bout_updates(conn: sqlite3.Connection, bout: sqlite3.Row, result, today: date) -> dict:
-    """Write the new career statistics and tendencies records (see the module docstring). Returns
-    `{career_statistics: {fighter_id: new id or skip reason}, tendencies: {...}}` (ids are ints, reasons str)."""
+    """Write the new career statistics, tendencies and skills records (see the module docstring). Returns
+    `{career_statistics: {fighter_id: new id or skip reason}, tendencies: {...}, skills: {...}}`
+    (ids are ints, reasons str)."""
     red_id, blue_id = bout["red_fighter_id"], bout["blue_fighter_id"]
-    summary: dict = {"career_statistics": {}, "tendencies": {}}
+    summary: dict = {"career_statistics": {}, "tendencies": {}, "skills": {}}
     if result.mode == "SIMULATED":
         for fighter_id in (red_id, blue_id):
-            summary["career_statistics"][fighter_id] = summary["tendencies"][fighter_id] = \
-                "a simulated bout records no fight data"
+            for key in summary:
+                summary[key][fighter_id] = "a simulated bout records no fight data"
         return summary
 
     belt_holder = None
@@ -120,4 +124,20 @@ def apply_post_bout_updates(conn: sqlite3.Connection, bout: sqlite3.Row, result,
                 summary["tendencies"][fighter_id] = "no tendency changed"
             else:
                 summary["tendencies"][fighter_id] = tendencies.add_tendencies(conn, fighter_id, new_t, today)
+
+        # --- skills: the bout's XP ---
+        start_id, why = _starting_point(conn, bout, fighter_id, "skills", "skill_id")
+        gained = aftermath[fighter_id].xp
+        if start_id is None:
+            summary["skills"][fighter_id] = why
+        elif gained == 0:
+            summary["skills"][fighter_id] = "no XP gained"
+        else:
+            row = conn.execute("SELECT * FROM skills WHERE skill_id = ?", (start_id,)).fetchone()
+            start = skills.from_row(row)
+            new_s = skills.gain_xp(start, gained)
+            if new_s == start:
+                summary["skills"][fighter_id] = f"already at level {skills.MAX_LEVEL}"
+            else:
+                summary["skills"][fighter_id] = skills.add_skills(conn, fighter_id, new_s, today)
     return summary

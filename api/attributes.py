@@ -57,6 +57,17 @@ class Attributes:
 
 
 ATTRIBUTE_FIELDS = tuple(f.name for f in fields(Attributes))
+# Star rating for matchmaking: the 11 attributes summed (11 x 0.5 = 5.5 up to 110), divided by STAR_DIVISOR,
+# capped at MAX_STARS. 105 points (an average of 9.5) is the full six stars.
+STAR_DIVISOR = 17.5
+MAX_STARS = 6
+
+
+def star_rating(attributes: Attributes) -> float:
+    """Stars out of MAX_STARS (fractional: 3.4 = three full stars and 40% of the fourth)."""
+    return min(MAX_STARS, sum(getattr(attributes, f) for f in ATTRIBUTE_FIELDS) / STAR_DIVISOR)
+
+
 _LABELS = {attribute_field(label): label for label in PHYSICAL_ATTRIBUTE_FIELDS + PUNCH_ATTRIBUTE_FIELDS}
 assert tuple(_LABELS) == ATTRIBUTE_FIELDS, "the label lists must follow the Attributes fields"
 

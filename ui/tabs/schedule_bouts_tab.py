@@ -1,6 +1,7 @@
 """Schedule Bouts tab: pick a division, two fighters, a Saturday and the scheduled rounds.
 
-Under the two corners: their stats side by side (age, record, rank, gym), then each fighter's last
+Under the two corners: a star rating from each fighter's latest attributes (sum / STAR_DIVISOR, at most 6
+stars, the last one partly filled), their stats side by side (age, record, rank, gym), then each fighter's last
 RECENT_BOUTS recorded results (W/L/D, method, opponent with flag, date) to help matchmaking.
 With GYM_POLICY on, two fighters under contract with the same gym can't be booked against each other.
 
@@ -36,15 +37,17 @@ from PySide6.QtWidgets import (
 
 from api.PrizeFighterAPI import (
     CHAMPIONSHIP_ROUNDS,
+    MAX_STARS,
     ROUND_OPTIONS,
     NewBout,
     PrizefighterAPI,
     comparison_stats,
     describe_game_date,
     format_fighter_name,
+    star_rating,
 )
 from ui.dialogs import confirm_warning
-from ui.widgets import ColumnFilterBar, FlagIcons
+from ui.widgets import ColumnFilterBar, FlagIcons, StarRating
 
 BOUT_DATE_CHOICES = 26   # how many upcoming Saturdays the date list offers
 DEFAULT_ROUNDS = 10
@@ -174,10 +177,23 @@ class ScheduleBoutsTab(QWidget):
         divider.setFrameShadow(QFrame.Shadow.Sunken)
         grid.addWidget(divider, 3, 0, 1, 2)
 
+        # the star rating, above the stats: stars, then a grey note (the number, or why there is none)
+        self._red_stars, self._blue_stars = StarRating(MAX_STARS), StarRating(MAX_STARS)
+        self._red_star_note, self._blue_star_note = QLabel(""), QLabel("")
+        for column, (stars, note) in enumerate(((self._red_stars, self._red_star_note),
+                                                (self._blue_stars, self._blue_star_note))):
+            note.setStyleSheet("color: #888;")
+            cell = QHBoxLayout()
+            cell.addWidget(QLabel("Rating:"))
+            cell.addWidget(stars)
+            cell.addWidget(note)
+            cell.addStretch()
+            grid.addLayout(cell, 4, column)
+
         # one label per stat per corner, laid out so each stat sits on the same row for both fighters
         self._red_stats: dict[str, QLabel] = {}
         self._blue_stats: dict[str, QLabel] = {}
-        for row, key in enumerate(COMPARE_ROWS, start=4):
+        for row, key in enumerate(COMPARE_ROWS, start=5):
             for column, stats in enumerate((self._red_stats, self._blue_stats)):
                 label = QLabel()
                 label.setTextFormat(Qt.TextFormat.RichText)
@@ -185,7 +201,7 @@ class ScheduleBoutsTab(QWidget):
                 grid.addWidget(label, row, column)
 
         # each corner's last RECENT_BOUTS results, one line per bout, newest first
-        row = 4 + len(COMPARE_ROWS)
+        row = 5 + len(COMPARE_ROWS)
         heading = QLabel(f"Last {RECENT_BOUTS} bouts")
         heading.setStyleSheet("font-weight: bold; margin-top: 8px;")
         grid.addWidget(heading, row, 0, 1, 2)
@@ -364,6 +380,9 @@ class ScheduleBoutsTab(QWidget):
             texts["gym"] = self._gym_text(self.api.get_active_contract(fighter_id) if fighter else None, today, bool(fighter))
             for key, label in labels.items():
                 label.setText(texts[key])
+        for combo, stars, note in ((self.red, self._red_stars, self._red_star_note),
+                                   (self.blue, self._blue_stars, self._blue_star_note)):
+            self._show_rating(combo.currentData(), stars, note)
         self._update_gym_note()
         for combo, lines in ((self.red, self._red_recent), (self.blue, self._blue_recent)):
             fighter_id = combo.currentData()
@@ -375,6 +394,20 @@ class ScheduleBoutsTab(QWidget):
                     label.setText('<span style="color:#888;">No recorded bouts yet</span>')
                 else:
                     label.setText("")
+
+    def _show_rating(self, fighter_id: int | None, stars: StarRating, note: QLabel) -> None:
+        """Stars from the fighter's latest attributes record; empty stars and a note when there is none."""
+        attributes = self.api.get_attributes(fighter_id) if fighter_id is not None else None
+        if attributes is None:
+            stars.setValue(None)
+            note.setText("no attributes yet" if fighter_id is not None else "")
+            stars.setToolTip("")
+            return
+        rating = star_rating(attributes)
+        stars.setValue(rating)
+        note.setText("")
+        stars.setToolTip(f"{rating:.2f} of {MAX_STARS} stars ({int(100 * (rating % 1))}% of the way to the next star)"
+                         if rating < MAX_STARS else f"{MAX_STARS} of {MAX_STARS} stars")
 
     def _recent_html(self, bout: dict) -> str:
         """'W  KO 7/12  vs [flag] Opponent  20 Jan 1990' (rounds lasted / scheduled; W green, L red, D plain)."""

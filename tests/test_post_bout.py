@@ -1,7 +1,7 @@
-"""Tests for the career statistics and tendencies written after a bout (api/post_bout.py).
+"""Tests for the career statistics, tendencies and skills written after a bout (api/post_bout.py).
 
 Covers the arithmetic (head + body, punches taken, knockdowns both ways, fans), title defences and wins,
-tendency changes (kept within 0-100), when an update is skipped (SIMULATED, no pre-fight data, pre-fight
+tendency changes (kept within 0-100), XP into skills (level-ups, traits kept, no XP, level 10), when an update is skipped (SIMULATED, no pre-fight data, pre-fight
 data not from the Friday before, a newer record since), and reused (amber) pre-fight rows.
 No PySide6 needed; never touches your data/ folder.
 
@@ -164,6 +164,47 @@ def test_tendencies_move_by_the_changes_within_0_100():
         w.close()
 
 
+def test_skills_gain_the_bouts_xp():
+    """Both start at level 2 with 50 XP (bar 300). Red +300 -> 350 -> level 3 with 50; blue +200 -> 250 at
+    level 2. Traits carry over; the new rows are dated the bout day."""
+    w = World()
+    try:
+        f = Fight(w)
+        before = w.api.get_skills(f.red)
+        summary = w.api.record_bout_result(f.id, f.total_result("red", 4))
+        show(summary)
+        red, blue = w.api.get_skills(f.red), w.api.get_skills(f.blue)
+        assert (red.level, red.xp) == (3, 50) and red.traits == before.traits
+        assert (blue.level, blue.xp) == (2, 250)
+        assert isinstance(summary["skills"][f.red], int)
+        assert w.api.get_skills_history(f.red)[-1]["recorded_in_game_date"] == "2026-12-12"
+    finally:
+        w.close()
+
+
+def test_no_xp_or_top_level_writes_no_skills_record():
+    w = World()
+    try:
+        f = Fight(w)
+        result = f.total_result("red", 4)
+        result = replace(result, aftermath=(replace(result.aftermath[0], xp=0), result.aftermath[1]))
+        summary = w.api.record_bout_result(f.id, result)
+        assert summary["skills"][f.red] == "no XP gained" and len(w.api.get_skills_history(f.red)) == 1
+    finally:
+        w.close()
+    w = World()
+    try:
+        f = Fight(w, prefight_day=None)
+        w.api.set_in_game_date(FRIDAY)
+        top = PrefightSheet(RED_CAREER, TENDENCIES, Skills(10, 1000), replace(Attributes(), jab=6.0))
+        w.api.save_bout_prefight(f.id, {f.red: top, f.blue: sheet(BLUE_CAREER)})
+        w.api.set_in_game_date(SATURDAY)
+        summary = w.api.record_bout_result(f.id, f.total_result("red", 4))
+        assert summary["skills"][f.red] == "already at level 10", summary["skills"]
+    finally:
+        w.close()
+
+
 def test_skipped_without_fresh_pre_fight_data():
     """SIMULATED, no pre-fight data, or pre-fight data from the Monday: the result saves, the updates are skipped."""
     for label, prefight_day, simulated in (("simulated", FRIDAY, True), ("no pre-fight data", None, False),
@@ -177,6 +218,7 @@ def test_skipped_without_fresh_pre_fight_data():
             reason = summary["career_statistics"][f.red]
             say(f"{label}: {reason}")
             assert isinstance(reason, str) and len(w.api.get_career_statistics_history(f.red)) == before
+            assert isinstance(summary["skills"][f.red], str)                 # no skills record either
             assert w.api.get_bout_result(f.id) is not None                  # the result itself is saved
         finally:
             w.close()

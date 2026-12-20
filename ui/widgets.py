@@ -3,8 +3,10 @@ from datetime import date
 
 import calendar
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor, QIcon
+import math
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -175,3 +177,58 @@ class ColumnFilterBar(QWidget):
     def showEvent(self, event) -> None:     # noqa: N802 (Qt name)
         super().showEvent(event)
         self.place()
+
+
+# --- star rating -------------------------------------------------------------------------------
+class StarRating(QWidget):
+    """A row of `stars` star outlines, filled from the left: 3.4 shows three gold stars and a fourth 40% filled.
+    `None` shows empty outlines (no rating). Painted by hand, like the attribute bars."""
+
+    FILL, EMPTY, EDGE = "#c9a227", "#e6e6e6", "#8a8a8a"
+    STAR = 18       # star size in pixels
+    GAP = 3
+
+    def __init__(self, stars: int = 6, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.stars = stars
+        self.value: float | None = None
+        self.setFixedSize(self.sizeHint())
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt's name
+        return QSize(self.stars * self.STAR + (self.stars - 1) * self.GAP + 2, self.STAR + 2)
+
+    def setValue(self, value: float | None) -> None:  # noqa: N802 - Qt-style name
+        self.value = None if value is None else max(0.0, min(float(self.stars), value))
+        self.update()
+
+    @staticmethod
+    def _star(left: float, top: float, size: float) -> QPolygonF:
+        """A five-pointed star inside a size x size square."""
+        cx, cy, outer = left + size / 2, top + size / 2 + size * 0.05, size / 2
+        inner = outer * 0.45
+        points = []
+        for i in range(10):
+            radius = outer if i % 2 == 0 else inner
+            angle = math.pi / 2 + i * math.pi / 5          # start at the top point
+            points.append(QPointF(cx + radius * math.cos(angle), cy - radius * math.sin(angle)))
+        return QPolygonF(points)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt's name
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for i in range(self.stars):
+            left = 1 + i * (self.STAR + self.GAP)
+            star = self._star(left, 1, self.STAR)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(self.EMPTY))
+            painter.drawPolygon(star)
+            share = 0.0 if self.value is None else min(1.0, max(0.0, self.value - i))
+            if share > 0:                                   # fill the left `share` of this star
+                painter.save()
+                painter.setClipRect(QRectF(left, 0, self.STAR * share, self.STAR + 2))
+                painter.setBrush(QColor(self.FILL))
+                painter.drawPolygon(star)
+                painter.restore()
+            painter.setPen(QPen(QColor(self.EDGE), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolygon(star)

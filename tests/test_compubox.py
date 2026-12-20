@@ -206,6 +206,9 @@ def test_analysis_prints_from_text():
     assert "Hall  def.  Jones" in rows["Hall"] and " UD " in rows["Hall"] and "12/12" in rows["Hall"]
     assert "Dunn  drew. Frost" in rows["Dunn"] and " 3/ 3 " in rows["Dunn"]                 # a draw: report order
     assert list(rows) == ["Hall", "Dunn", "Stone"]                                          # sorted by date
+    assert "Scheduled rounds" in text
+    distribution = [line.split("|")[0].strip() for line in text.splitlines() if " rounds |" in line]
+    assert distribution == ["3 rounds", "4 rounds", "12 rounds"], distribution                # shortest first
     assert "Bouts ended by KO / TKO: 1 of 3 (33.3%)" in text
     assert "6 fighter-fights" in text and "2 fights with a winner" in text
     assert "R12" in text and "R4" in text                                 # R4: the 12-round fight's, not Stone's partial

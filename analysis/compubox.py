@@ -330,6 +330,10 @@ def _fights_table(fights: list[Fight]) -> None:
     formatter.note("Rounds = fought/scheduled.")
     formatter.line()
     formatter.histogram(Counter(f.method or "?" for f in fights).most_common(), percent=True)
+    formatter.line()
+    formatter.note("Scheduled rounds")
+    scheduled = Counter(f.scheduled_rounds or f.rounds for f in fights)
+    formatter.histogram({f"{n} rounds": scheduled[n] for n in sorted(scheduled)}, percent=True)
     stopped = [f for f in fights if f.method in KO_TKO and f.scheduled_rounds]
     if stopped:
         share = statistics.fmean(100 * f.rounds / f.scheduled_rounds for f in stopped)

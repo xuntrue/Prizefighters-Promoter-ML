@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` can
 
 from api import database                                            # noqa: E402
 from api.PrizeFighterAPI import (                                   # noqa: E402
-    FighterRecord, NewFighter, PrizefighterAPI, SignatureTrait, Skills, Tendencies, max_xp_for_level, xp_bar_length,
+    FighterRecord, NewFighter, PrizefighterAPI, SignatureTrait, Skills, Tendencies, gain_xp, max_xp_for_level,
+    xp_bar_length,
 )
 from tests.helpers import World                                     # noqa: E402
 
@@ -86,6 +87,31 @@ def test_xp_bar_lengths():
     say(f"bar length by level 0-10: {lengths}")
     assert [max_xp_for_level(level) for level in range(10)] == lengths[:10] == [100 * (n + 1) for n in range(10)]
     assert lengths[10] == 1000
+
+
+def test_gain_xp():
+    """XP past the end of the bar levels up and carries over (several levels at once if needed); a full bar
+    is allowed; level 10 keeps a full bar (extra is lost); traits are untouched."""
+    traits = (SignatureTrait("Heart", 2, 3), None, None, None)
+    cases = [
+        ((0, 80), 20, (0, 100)),        # exactly full: no level-up (the bar may be full)
+        ((0, 80), 50, (1, 30)),         # 130 > 100: level 1 with 30
+        ((2, 50), 300, (3, 50)),        # 350 > 300: level 3 with 50
+        ((0, 0), 450, (2, 150)),        # 450 - 100 = 350 > 200 -> 150 at level 2 (two level-ups)
+        ((9, 900), 150, (10, 1000)),    # reaching level 10: bar full, the extra 50 lost
+        ((10, 1000), 500, (10, 1000)),  # already at the top: unchanged
+        ((4, 10), 0, (4, 10)),
+    ]
+    for (level, xp), gained, expected in cases:
+        after = gain_xp(Skills(level, xp, traits), gained)
+        say(f"level {level} {xp} XP + {gained} -> level {after.level} {after.xp} XP")
+        assert (after.level, after.xp) == expected and after.traits == traits
+    try:
+        gain_xp(Skills(1, 0), -5)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative XP accepted")
 
 
 def test_experience_rules():

@@ -25,6 +25,9 @@ from .p4p_rankings import MAX_P4P
 from .attributes import (
     ATTRIBUTE_FIELDS,
     ATTRIBUTE_STEP,
+    MAX_STARS,
+    STAR_DIVISOR,
+    star_rating,
     MAX_ATTRIBUTE,
     MIN_ATTRIBUTE,
     PHYSICAL_ATTRIBUTE_FIELDS,
@@ -73,6 +76,7 @@ from .skills import (
     SignatureTrait,
     Skills,
     SkillsBaseline,
+    gain_xp,
     max_xp_for_level,
     xp_bar_length,
 )
@@ -114,7 +118,8 @@ __all__ = [
     "PrefightBaseline",
     "Tendencies", "TendencyBaseline", "TENDENCY_FIELDS", "TENDENCY_PAIRS", "TENDENCY_MIN", "TENDENCY_MAX", "TENDENCY_DEFAULT",
     "Skills", "SignatureTrait", "SkillsBaseline", "SIGNATURE_TRAIT_GROUPS", "MIN_LEVEL", "MAX_LEVEL", "MIN_XP",
-    "MIN_TRAIT_LEVEL", "MAX_TRAIT_LEVEL", "MIN_TRAIT_XP", "MAX_TRAIT_XP", "max_xp_for_level", "xp_bar_length",
+    "MIN_TRAIT_LEVEL", "MAX_TRAIT_LEVEL", "MIN_TRAIT_XP", "MAX_TRAIT_XP", "max_xp_for_level", "xp_bar_length", "gain_xp",
+    "MAX_STARS", "STAR_DIVISOR", "star_rating",
     "Attributes", "AttributesBaseline", "ATTRIBUTE_FIELDS", "PHYSICAL_ATTRIBUTE_FIELDS", "PUNCH_ATTRIBUTE_FIELDS",
     "MIN_ATTRIBUTE", "MAX_ATTRIBUTE", "ATTRIBUTE_STEP", "attribute_field",
     "FighterProfile", "ProfileBaseline", "format_age", "PrefightSheet",
