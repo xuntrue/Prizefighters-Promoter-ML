@@ -3,7 +3,9 @@
 Under the two corners: a star rating from each fighter's latest attributes (sum / STAR_DIVISOR, at most 6
 stars, the last one partly filled), their stats side by side (age, record, rank, gym), then each fighter's last
 RECENT_BOUTS recorded results (W/L/D, method, opponent with flag, date) to help matchmaking.
-With GYM_POLICY on, two fighters under contract with the same gym can't be booked against each other.
+With GYM_POLICY on, two fighters under contract with the same gym can't be booked against each other. A fighter
+stopped (KO/TKO) in their last bout can't fight again within the medical suspension (api/bouts.py,
+MEDICAL_SUSPENSION / MEDICAL_SUSPENSION_DAYS); the note under the pickers says so, the pickers aren't filtered.
 
 Edit mode: select a 'scheduled' bout on the right and press Edit selected bout. The form on the left then
 edits that bout (date, rounds, title, corners; the division is locked) until Save changes or Discard changes.
@@ -167,7 +169,7 @@ class ScheduleBoutsTab(QWidget):
         grid.addWidget(blue_heading, 0, 1)
         grid.addWidget(self.red, 1, 0)
         grid.addWidget(self.blue, 1, 1)
-        self.gym_note = QLabel("")               # says so when both fighters are with the same gym
+        self.gym_note = QLabel("")               # same gym, and medical suspensions, for the chosen pair
         self.gym_note.setWordWrap(True)
         self.gym_note.setTextFormat(Qt.TextFormat.RichText)
         grid.addWidget(self.gym_note, 2, 0, 1, 2)
@@ -272,6 +274,7 @@ class ScheduleBoutsTab(QWidget):
         self.weight_class.currentIndexChanged.connect(self._on_weight_class_changed)
         self.red.currentIndexChanged.connect(self._on_corner_changed)
         self.blue.currentIndexChanged.connect(self._on_corner_changed)
+        self.bout_date.currentIndexChanged.connect(self._update_gym_note)   # a suspension depends on the date
         self.championship.toggled.connect(self._on_championship_toggled)
         self.clear_button.clicked.connect(self._on_clear)
         self.schedule_button.clicked.connect(self._schedule_bout)
@@ -470,16 +473,28 @@ class ScheduleBoutsTab(QWidget):
             return red["gym_name"]
         return None
 
-    def _update_gym_note(self) -> None:
-        """Under the pickers: a warning when both fighters are with the same gym (an error with GYM_POLICY on)."""
+    def _update_gym_note(self, *_args) -> None:
+        """Under the pickers: same gym (an error with GYM_POLICY on), then any medical suspension: red when the
+        chosen date is too soon, grey when no date is chosen yet, nothing once the date is clear of it."""
+        lines = []
         gym = self._gym_clash()
-        if gym is None:
-            self.gym_note.setText("")
-        elif GYM_POLICY:
-            self.gym_note.setText(f'<span style="color:{GYM_CLASH_COLOUR};">Both fighters are under contract with '
-                                  f"{gym}, so they can't be booked against each other.</span>")
-        else:
-            self.gym_note.setText(f'<span style="color:#888;">Both fighters are under contract with {gym}.</span>')
+        if gym is not None and GYM_POLICY:
+            lines.append(f'<span style="color:{GYM_CLASH_COLOUR};">Both fighters are under contract with '
+                         f"{gym}, so they can't be booked against each other.</span>")
+        elif gym is not None:
+            lines.append(f'<span style="color:#888;">Both fighters are under contract with {gym}.</span>')
+        chosen = self.bout_date.currentData()
+        for combo in (self.red, self.blue):
+            fighter_id = combo.currentData()
+            suspension = self.api.get_medical_suspension(fighter_id) if fighter_id is not None else None
+            if suspension is None or (chosen is not None and chosen >= suspension["cleared_on"]):
+                continue
+            cleared = date.fromisoformat(suspension["cleared_on"]).strftime("%d %b %Y")
+            lost = date.fromisoformat(suspension["bout_date"]).strftime("%d %b %Y")
+            colour = GYM_CLASH_COLOUR if chosen is not None else "#888"
+            lines.append(f'<span style="color:{colour};">{combo.currentText()} is on a medical suspension '
+                         f"(lost by {suspension['method']} on {lost}): no bout before {cleared}.</span>")
+        self.gym_note.setText("<br>".join(lines))
 
     def _update_championship(self) -> None:
         class_id = self.weight_class.currentData()

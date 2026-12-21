@@ -1,6 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 import sqlite3
 
@@ -10,6 +10,13 @@ from .fighters import age_years_months
 STATUSES = ("scheduled", "evented", "meta", "completed")
 ROUND_OPTIONS = (3, 4, 6, 8, 10, 12)
 CHAMPIONSHIP_ROUNDS = 12
+
+# Medical suspension: a fighter whose last bout was a loss by KO or TKO (any recording mode) can't fight again
+# until MEDICAL_SUSPENSION_DAYS after that bout; the new bout's DATE counts, not the day it is booked
+# (stopped on Sat 12 Dec with 28 days: bookable any day, for a bout on Sat 9 Jan or later).
+MEDICAL_SUSPENSION = True
+MEDICAL_SUSPENSION_DAYS = 28
+SUSPENDING_METHODS = ("KO", "TKO")
 
 @dataclass(frozen=True)
 class NewBout:
@@ -111,6 +118,25 @@ def _fighter_row(conn: sqlite3.Connection, fighter_id: int) -> sqlite3.Row | Non
         (fighter_id,),
     ).fetchone()
 
+def medical_suspension(conn: sqlite3.Connection, fighter_id: int) -> dict | None:
+    """The suspension from the fighter's LAST recorded bout, or None (not stopped, rule off, no bouts):
+    `{bout_id, bout_date, method, cleared_on}`; cleared_on = the first date they may fight again."""
+    if not MEDICAL_SUSPENSION:
+        return None
+    last = conn.execute(
+        "SELECT b.bout_id, b.bout_date, r.method, r.winner_fighter_id FROM bouts b "
+        "JOIN bout_results r ON r.bout_id = b.bout_id "
+        "WHERE b.red_fighter_id = ? OR b.blue_fighter_id = ? ORDER BY b.bout_date DESC, b.bout_id DESC LIMIT 1",
+        (fighter_id, fighter_id),
+    ).fetchone()
+    if (last is None or last["method"] not in SUSPENDING_METHODS
+            or last["winner_fighter_id"] in (None, fighter_id)):
+        return None
+    stopped_on = date.fromisoformat(last["bout_date"])
+    return {"bout_id": last["bout_id"], "bout_date": last["bout_date"], "method": last["method"],
+            "cleared_on": (stopped_on + timedelta(days=MEDICAL_SUSPENSION_DAYS)).isoformat()}
+
+
 def _bout_errors(conn: sqlite3.Connection, bout: NewBout, today: date, exclude_bout_id: int | None = None) -> list[str]:
     """Every scheduling rule for `bout`; `exclude_bout_id` is the bout being edited (its own fighters and its own
     title slot don't count as clashes)."""
@@ -154,6 +180,15 @@ def _bout_errors(conn: sqlite3.Connection, bout: NewBout, today: date, exclude_b
                                     exclude_bout_id)
         if not title["allowed"]:
             errors.append(f"This can't be a championship bout: {title['reason']}")
+
+    for corner, fighter_id in (("Red", bout.red_fighter_id), ("Blue", bout.blue_fighter_id)):
+        suspension = medical_suspension(conn, fighter_id) if corner in labels else None
+        if suspension and bout.bout_date.isoformat() < suspension["cleared_on"]:
+            errors.append(
+                f"{labels[corner]} is on a {MEDICAL_SUSPENSION_DAYS}-day medical suspension after losing by "
+                f"{suspension['method']} on {suspension['bout_date']}: their next bout can't be before "
+                f"{suspension['cleared_on']}."
+            )
 
     if not errors:  # one bout at a time: a fighter with a bout not yet completed can't be booked again
         for corner, fighter_id in (("Red", bout.red_fighter_id), ("Blue", bout.blue_fighter_id)):

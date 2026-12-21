@@ -356,6 +356,12 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return bouts.schedule_bout(conn, bout, game_state.get_in_game_date(conn))
 
+    def get_medical_suspension(self, fighter_id: int) -> dict | None:
+        """The medical suspension from the fighter's last bout (lost by KO/TKO), or None:
+        `{bout_id, bout_date, method, cleared_on}` (cleared_on = the first date they may fight again)."""
+        with self._connect() as conn:
+            return bouts.medical_suspension(conn, fighter_id)
+
     def update_bout(self, bout_id: int, bout: NewBout) -> None:
         """Change a 'scheduled' bout (date, rounds, title, corners; not the division) as of the current
         in-game date: same rules as schedule_bout, ignoring the bout itself. Overwrites; no history kept."""
