@@ -8,7 +8,7 @@ import sqlite3
 
 from .champions import BELT_EVENTS, VACATE_REASONS
 from .attributes import ATTRIBUTE_FIELDS, ATTRIBUTE_STEP, MAX_ATTRIBUTE, MIN_ATTRIBUTE
-from .results import AFTERMATH_TENDENCIES, MAX_PRIZE_MONEY, PUNCH_FIELDS, ROUND_LENGTH_CS
+from .results import AFTERMATH_TENDENCIES, CLOCK_SPEEDS, MAX_PRIZE_MONEY, PUNCH_FIELDS, ROUND_LENGTH_CS
 from .career_statistics import CAREER_STAT_FIELDS
 from .skills import (
     MAX_LEVEL, MAX_TRAIT_LEVEL, MAX_TRAIT_XP, MIN_LEVEL, MIN_TRAIT_LEVEL, MIN_TRAIT_XP, MIN_XP,
@@ -43,7 +43,8 @@ DB_FILENAME = "prizefighters.db"
 #  19: + belt_history (every CROWNED / VACATED, with both dates; current champions back-filled as inferred)
 #  20: + belt_history.bout_id (the title bout behind a change); title-bout winners crowned (results now crown;
 #      before v20 they didn't, so earlier winners are crowned from the results: _crown_past_title_winners)
-SCHEMA_VERSION = 20
+#  21: + bout_results.clock_speed (NORMAL / DOUBLE; NULL for SIMULATED); earlier SPECTATE/TOTAL results: DOUBLE
+SCHEMA_VERSION = 21
 
 # Added to fighters by migration 3. The same text is used when creating a fresh database, so both paths end up with an identical schema.
 _RETIRED_IN_GAME_COLUMN = "retired_in_game_date TEXT"       # NULL while the fighter is active
@@ -95,6 +96,12 @@ CREATE TABLE IF NOT EXISTS belt_history (
 _BELT_HISTORY_INDEX = "CREATE INDEX IF NOT EXISTS idx_belt_history_class ON belt_history (weight_class_id, belt_event_id)"
 # Version 20 (added by ALTER TABLE in new databases too, so both schemas match): the title bout behind a change.
 _BELT_BOUT_SQL = "ALTER TABLE belt_history ADD COLUMN bout_id INTEGER REFERENCES bouts (bout_id)"
+# Version 21 (ALTER TABLE in new databases too): the game clock a bout was played at. Every result recorded
+# before v21 was played at the game's default, DOUBLE; a SIMULATED bout isn't played, so it stays NULL.
+_CLOCK_SPEED_SQL = ("ALTER TABLE bout_results ADD COLUMN clock_speed TEXT "
+                    f"CHECK (clock_speed IS NULL OR clock_speed IN ({_quoted(CLOCK_SPEEDS)}))")
+_CLOCK_SPEED_BACKFILL_SQL = ("UPDATE bout_results SET clock_speed = 'DOUBLE' "
+                             "WHERE recording_mode IN ('SPECTATE', 'TOTAL') AND clock_speed IS NULL")
 
 # Stages: scheduled -> evented -> meta -> completed. Later stages will add their own data.
 _BOUTS_SQL = """
@@ -654,6 +661,8 @@ CREATE TABLE IF NOT EXISTS fighters (
 
 {_BELT_BOUT_SQL};
 
+{_CLOCK_SPEED_SQL};
+
 PRAGMA user_version = {SCHEMA_VERSION};
 """
 
@@ -795,6 +804,10 @@ def _migrate(conn: sqlite3.Connection, version: int) -> None:
         if "bout_id" not in {row[1] for row in conn.execute("PRAGMA table_info(belt_history)")}:
             conn.execute(_BELT_BOUT_SQL)          # (skipped only when a test fakes an older version number)
         _crown_past_title_winners(conn)
+    if version < 21:
+        if "clock_speed" not in {row[1] for row in conn.execute("PRAGMA table_info(bout_results)")}:
+            conn.execute(_CLOCK_SPEED_SQL)        # (skipped only when a test fakes an older version number)
+        conn.execute(_CLOCK_SPEED_BACKFILL_SQL)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

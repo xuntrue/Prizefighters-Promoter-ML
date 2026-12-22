@@ -12,7 +12,9 @@ from analysis.common import (
     DESCRIBE_HEADERS, EDGE_HEADERS, age_years, completed_bouts, counted, describe_row, edge_row, pct,
     prefight_sides, punch_totals, side, winner_loser_pairs,
 )
-from api.PrizeFighterAPI import PUNCH_LABELS, PUNCH_TYPES, STANCES, STYLES, format_stoppage_time
+from api.PrizeFighterAPI import (
+    CLOCK_SPEEDS, PUNCH_LABELS, PUNCH_TYPES, ROUND_SECONDS, STANCES, STYLES, format_stoppage_time,
+)
 
 METHOD_ORDER = ["KO", "TKO", "UD", "SD", "MD", "DRAW"]
 
@@ -166,7 +168,9 @@ def _punches(conn: sqlite3.Connection, bouts: list[dict], decided: list[dict]) -
     tracked = [b for b in bouts if (b["bout_id"], b["red"]) in totals and (b["bout_id"], b["blue"]) in totals]
     if not tracked:
         return
-    formatter.subtitle(f"Punch statistics ({len(tracked)} bouts with punch data; SPECTATE and TOTAL)")
+    by_clock = Counter(b["clock_speed"] for b in tracked)
+    formatter.subtitle(f"Punch statistics ({len(tracked)} bouts with punch data; SPECTATE and TOTAL; "
+                       + ", ".join(f"{by_clock[s]} at {s.capitalize()} clock" for s in CLOCK_SPEEDS if by_clock[s]) + ")")
     rows = []
     for field in list(PUNCH_TYPES) + ["head", "body", "counter"]:
         landed = sum(totals[(b["bout_id"], b[c])][f"{field}_landed"] for b in tracked for c in ("red", "blue"))
@@ -174,13 +178,8 @@ def _punches(conn: sqlite3.Connection, bouts: list[dict], decided: list[dict]) -
         rows.append([PUNCH_LABELS.get(field, field), landed, thrown, pct(landed, thrown)])
     formatter.table(["punch", "landed", "thrown", "accuracy"], rows)
 
-    per_round = []
-    for b in tracked:
-        for c in ("red", "blue"):
-            t = totals[(b["bout_id"], b[c])]
-            per_round.append((t["head_thrown"] + t["body_thrown"]) / b["end_round"])
-    formatter.line()
-    formatter.table(DESCRIBE_HEADERS, [describe_row("thrown per round (per fighter)", per_round)])
+    formatter.note("Counts above are pooled over both clock speeds; rates below are split by clock speed.")
+    _clock_speeds(bouts, tracked, totals)
 
     def landed(b, fid):
         t = totals.get((b["bout_id"], fid))
@@ -217,6 +216,42 @@ def _punches(conn: sqlite3.Connection, bouts: list[dict], decided: list[dict]) -
     downs = [totals[(b["bout_id"], b[c])]["knockdowns"] for b in tracked for c in ("red", "blue")]
     with_kd = sum(1 for b in tracked if totals[(b["bout_id"], b["red"])]["knockdowns"] + totals[(b["bout_id"], b["blue"])]["knockdowns"])
     formatter.note(f"Knockdowns: {sum(downs)} in {len(tracked)} bouts; {with_kd} bouts ({pct(with_kd, len(tracked))}) had at least one.")
+
+
+def _clock_speeds(bouts: list[dict], tracked: list[dict], totals: dict) -> None:
+    """Output per round and per REAL minute, split by the game clock (a NORMAL round lasts 60 real seconds,
+    DOUBLE 30), and how often played bouts end by KO/TKO at each speed. Rounds fought = the end round (a
+    stopped last round counts whole)."""
+    formatter.subtitle("By clock speed (played bouts: SPECTATE and TOTAL)")
+    rows, distributions = [], []
+    for speed in CLOCK_SPEEDS:
+        played = [b for b in bouts if b["clock_speed"] == speed]
+        if not played:
+            continue
+        with_punches = [b for b in tracked if b["clock_speed"] == speed]
+        minutes = ROUND_SECONDS[speed] / 60
+        thrown, landed = [], []                  # per fighter per bout: punches per round
+        all_thrown = all_landed = 0              # pooled, for the accuracy
+        for b in with_punches:
+            for corner in ("red", "blue"):
+                t = totals[(b["bout_id"], b[corner])]
+                bout_thrown, bout_landed = t["head_thrown"] + t["body_thrown"], t["head_landed"] + t["body_landed"]
+                thrown.append(bout_thrown / b["end_round"])
+                landed.append(bout_landed / b["end_round"])
+                all_thrown += bout_thrown
+                all_landed += bout_landed
+        stopped = sum(b["method"] in ("KO", "TKO") for b in played)
+        rows.append([f"{speed.capitalize()} ({ROUND_SECONDS[speed]} s)", len(played),
+                     _mean(thrown), _mean(landed),
+                     _mean(thrown) / minutes if thrown else None, _mean(landed) / minutes if landed else None,
+                     pct(all_landed, all_thrown), f"{stopped} ({pct(stopped, len(played))})"])
+        distributions.append(describe_row(f"thrown per round, {speed.capitalize()}", thrown))
+    formatter.table(["clock (round length)", "bouts", "thrown/round", "landed/round", "thrown/min", "landed/min",
+                     "accuracy", "KO/TKO"], rows)
+    formatter.note("Per fighter; thrown/min and landed/min use real time (rounds x round length), comparable across speeds.")
+    if distributions:
+        formatter.line()
+        formatter.table(DESCRIBE_HEADERS, distributions)
 
 
 def _judges(conn: sqlite3.Connection, bouts: list[dict]) -> None:

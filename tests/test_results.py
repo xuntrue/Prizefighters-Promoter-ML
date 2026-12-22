@@ -532,12 +532,45 @@ def test_upgrade_from_version_17_works_out_earlier_draws():
         w.api.record_bout_result(b2, BoutResult("SIMULATED", None, "DRAW", draw_type="MD"))
         # turn it back into a version-17 database
         with sqlite3.connect(w.api._db_path) as conn:
+            conn.execute("ALTER TABLE bout_results DROP COLUMN clock_speed")     # added later (v21)
             conn.execute("ALTER TABLE bout_results DROP COLUMN draw_type")
             conn.execute("PRAGMA user_version = 17")
         _reopen_and_compare(w, "from v17")
         kinds = (w.api.get_bout_result(b1.id)["draw_type"], w.api.get_bout_result(b2)["draw_type"])
         say(f"draw types after the upgrade: cards SD -> {kinds[0]}, simulated -> {kinds[1]}")
         assert kinds == ("SD", None)
+        clocks = (w.api.get_bout_result(b1.id)["clock_speed"], w.api.get_bout_result(b2)["clock_speed"])
+        assert clocks == ("DOUBLE", None), clocks                       # v21: played -> DOUBLE, simulated -> none
+    finally:
+        w.close()
+
+
+def test_clock_speed():
+    """Saved with SPECTATE/TOTAL (DOUBLE unless NORMAL is chosen); anything else is refused; a SIMULATED bout
+    saves none, whatever is passed; the database refuses an unknown value."""
+    w = World()
+    try:
+        b = Bout(w)
+        result = replace(spectate_ud(b), clock_speed="NORMAL")
+        assert any("clock speed" in p for p in problems(w, b, replace(result, clock_speed="TRIPLE")))
+        assert any("clock speed" in p for p in problems(w, b, replace(result, clock_speed=None)))
+        w.api.record_bout_result(b.id, result)
+        assert w.api.get_bout_result(b.id)["clock_speed"] == "NORMAL"
+        assert spectate_ud(b).clock_speed == "DOUBLE"                    # the default
+        with sqlite3.connect(w.api._db_path) as conn:
+            try:
+                conn.execute("UPDATE bout_results SET clock_speed = 'TRIPLE' WHERE bout_id = ?", (b.id,))
+            except sqlite3.IntegrityError as exc:
+                say(f"TRIPLE -> IntegrityError: {exc}")
+            else:
+                raise AssertionError("SQLite accepted clock_speed = 'TRIPLE'")
+    finally:
+        w.close()
+    w = World()
+    try:
+        b = Bout(w)
+        w.api.record_bout_result(b.id, BoutResult("SIMULATED", b.red, "UD", clock_speed="NORMAL"))
+        assert w.api.get_bout_result(b.id)["clock_speed"] is None
     finally:
         w.close()
 

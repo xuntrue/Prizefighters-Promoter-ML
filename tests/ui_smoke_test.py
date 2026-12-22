@@ -334,12 +334,15 @@ def check_results(tab, api, saturday, bouts) -> None:
     assert (after["wins"], after["ko_wins"]) == (before["wins"] + 1, before["ko_wins"] + 1)
     saved = api.get_bout_result(main_bout)
     assert (saved["method"], saved["end_round"], saved["stoppage_time_cs"], len(saved["scorecards"])) == ("KO", 3, 6500, 6)
+    assert saved["clock_speed"] == "DOUBLE"                                               # the default
     print(f"OK: Results SPECTATE: grids follow the result (kept values), landed > thrown refused, saved. "
           f"Status: {tab.status_label.text()}")
 
     # TOTAL, the undercard: a draw whose cards don't agree is refused, then fixed
     assert tab.current_bout()["bout_id"] == under and tab.mode is None                   # moved on by itself
     tab.choose_mode("TOTAL")
+    assert tab.clock_combo.isEnabled() and tab.clock_combo.currentData() == "DOUBLE"     # back to the default
+    tab.clock_combo.setCurrentIndex(tab.clock_combo.findData("NORMAL"))
     tab.winner_combo.setCurrentIndex(tab.winner_combo.findData("DRAW"))
     assert len(tab.score_spins) == 6 and tab.score_spins[(1, None, "red")].value() == 60   # totals start at 10 x rounds
     tab.score_spins[(1, None, "blue")].setValue(57)                                       # judge 1 has red ahead: 1-0-2 is still a draw
@@ -352,7 +355,7 @@ def check_results(tab, api, saturday, bouts) -> None:
     tab.score_spins[(3, None, "blue")].setValue(60)                                       # judge 3 even: a split draw
     tab.save_button.click()
     saved = api.get_bout_result(under)
-    assert (saved["method"], saved["draw_type"]) == ("DRAW", "SD"), saved
+    assert (saved["method"], saved["draw_type"], saved["clock_speed"]) == ("DRAW", "SD", "NORMAL"), saved
     assert "draw (split draw)" in tab.status_label.text()
     print("OK: Results TOTAL: cards that disagree with a draw refused, then saved.")
 
@@ -362,7 +365,7 @@ def check_results(tab, api, saturday, bouts) -> None:
     tab.winner_combo.setCurrentIndex(tab.winner_combo.findData("blue"))
     tab.method_combo.setCurrentIndex(tab.method_combo.findText("TKO"))
     tab.end_round_spin.setValue(2)
-    assert not tab.time_edit.isEnabled()
+    assert not tab.time_edit.isEnabled() and not tab.clock_combo.isEnabled()              # not played: no clock
     QMessageBox.auto_confirm = False
     tab.clear_button.click()                                                               # declined: nothing cleared
     assert tab.end_round_spin.value() == 2
@@ -370,6 +373,7 @@ def check_results(tab, api, saturday, bouts) -> None:
     tab.save_button.click()
     saved = api.get_bout_result(prelim)
     assert (saved["recording_mode"], saved["method"], saved["end_round"], saved["stoppage_time_cs"]) == ("SIMULATED", "TKO", 2, None)
+    assert saved["clock_speed"] is None
     assert "all recorded" in tab.card_combo.itemText(tab.card_combo.currentIndex()) and not tab.save_button.isEnabled()
     print("OK: Results SIMULATED: result only, Clear asks first; the event shows 'all recorded'.")
 

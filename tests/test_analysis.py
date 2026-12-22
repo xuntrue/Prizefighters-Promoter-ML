@@ -81,7 +81,7 @@ class League:
             ("Evans", "Fox", 4, False), ("Garcia", "Hughes", 4, False),
         ], {
             0: self.spectate_stoppage("blue", "KO", end_round=7),      # Brooks takes the welterweight title
-            1: self.total_decision("red"),                             # Ivanov defends on points
+            1: self.total_decision("red", clock_speed="NORMAL"),       # Ivanov defends on points (Normal clock)
             2: self.spectate_decision("red"),                          # Castillo by UD
             3: self.simulated("blue", "TKO", 3),                       # Fox, simulated
             4: self.spectate_draw(),                                    # debut draw
@@ -195,14 +195,14 @@ class League:
                               scorecards=tuple(cards), punches=punches, aftermath=self._aftermath(red, blue, winner))
         return build
 
-    def total_decision(self, winner_side: str):
+    def total_decision(self, winner_side: str, clock_speed: str = "DOUBLE"):
         def build(red, blue, rounds):
             winner = red if winner_side == "red" else blue
             top = 10 * rounds
             score = (top, top - rounds) if winner == red else (top - rounds, top)
             punches = tuple(PunchStats(f, None, self._counts(60 if f == winner else 40, 150), 0) for f in (red, blue))
             return BoutResult("TOTAL", winner, "UD", scorecards=tuple(ScoreCard(j, None, *score) for j in (1, 2, 3)),
-                              punches=punches, aftermath=self._aftermath(red, blue, winner))
+                              punches=punches, aftermath=self._aftermath(red, blue, winner), clock_speed=clock_speed)
         return build
 
     def simulated(self, winner_side: str, method: str, end_round: int):
@@ -272,6 +272,14 @@ def test_results_report():
     assert "punches landed" in text and "knockdowns scored" in text
     assert "Rounds where the judges did not all agree" in text
     assert "avg fans gained" in text
+    clock = text[text.index("By clock speed"):]
+    normal = next(line for line in clock.splitlines() if line.strip().startswith("Normal (60 s)"))
+    double = next(line for line in clock.splitlines() if line.strip().startswith("Double (30 s)"))
+    assert normal.split()[3:6] == ["1", "75.00", "25.00"], normal      # bouts, thrown/round, landed/round (30 and 20)
+    assert normal.split()[6] == "75.00", normal                          # per real minute = per round at 60 s
+    assert double.split()[3] == "6", double                              # the other played bouts
+    t_round, t_min = float(double.split()[4]), float(double.split()[6])
+    assert abs(t_min - 2 * t_round) < 0.01, double                       # 30 s rounds: twice as many per minute
     w.close()
 
 

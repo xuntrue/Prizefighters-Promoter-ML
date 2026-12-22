@@ -26,9 +26,9 @@ if __name__ == "__main__":
     # Pick one, comment out the other
 
     # the tracker (record data)
-    sys.exit(run_application())
+    #sys.exit(run_application())
 
     # print the analysis to the terminal 
-    #sys.exit(run_analysis())       
+    sys.exit(run_analysis())       
 
-    #arr = [14, 15, 19, 24, 30, 37, 42, 46, 47, 48]
+    #arr = [15, 19, 24, 30, 37, 42, 46, 47, 48]

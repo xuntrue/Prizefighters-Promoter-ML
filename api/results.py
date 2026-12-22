@@ -54,6 +54,11 @@ import sqlite3
 from . import champions, post_bout
 
 RECORDING_MODES = ("SPECTATE", "TOTAL", "SIMULATED")
+# The game's clock: a round shows 1:00, but at DOUBLE (the game's default) it really lasts 30 seconds.
+# Recorded with SPECTATE/TOTAL results; a SIMULATED bout isn't played, so it has none (NULL).
+CLOCK_SPEEDS = ("NORMAL", "DOUBLE")
+DEFAULT_CLOCK_SPEED = "DOUBLE"
+ROUND_SECONDS = {"NORMAL": 60, "DOUBLE": 30}           # real seconds per round at each clock speed
 WIN_METHODS = ("UD", "SD", "MD", "KO", "TKO")
 DRAW = "DRAW"
 DECISIONS = ("UD", "SD", "MD")
@@ -123,6 +128,7 @@ class BoutResult:
     scorecards: tuple[ScoreCard, ...] = ()
     punches: tuple[PunchStats, ...] = ()
     aftermath: tuple[Aftermath, ...] = ()
+    clock_speed: str | None = DEFAULT_CLOCK_SPEED   # NORMAL or DOUBLE; ignored (saved as none) for SIMULATED
 
 
 # --------------------------------------------------------------------------- #
@@ -244,6 +250,8 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
     # --- the result ---
     if mode not in RECORDING_MODES:
         return [f"Choose how the bout was recorded ({', '.join(RECORDING_MODES)})."]
+    if mode != "SIMULATED" and result.clock_speed not in CLOCK_SPEEDS:
+        errors.append(f"Choose the clock speed the bout was played at ({', '.join(CLOCK_SPEEDS)}).")
     if result.method == DRAW:
         if result.winner_fighter_id is not None:
             errors.append("A draw has no winner.")
@@ -389,11 +397,12 @@ def record_result(conn: sqlite3.Connection, bout_id: int, result: BoutResult, to
     conn.execute(
         """
         INSERT INTO bout_results (bout_id, recording_mode, winner_fighter_id, method, end_round, stoppage_time_cs,
-                                  tko_reason, recorded_in_game_date, recorded_real_date, draw_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  tko_reason, recorded_in_game_date, recorded_real_date, draw_type, clock_speed)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (bout_id, result.mode, result.winner_fighter_id, result.method, end_round, result.stoppage_time_cs,
-         result.tko_reason, today.isoformat(), real, result.draw_type),
+         result.tko_reason, today.isoformat(), real, result.draw_type,
+         None if result.mode == "SIMULATED" else result.clock_speed),
     )
     conn.executemany(
         "INSERT INTO bout_scorecards (bout_id, judge, round, red_score, blue_score) VALUES (?, ?, ?, ?, ?)",

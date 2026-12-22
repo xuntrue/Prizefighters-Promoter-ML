@@ -39,7 +39,9 @@ from PySide6.QtWidgets import (
 
 from api.PrizeFighterAPI import (
     AFTERMATH_TENDENCIES,
+    CLOCK_SPEEDS,
     DECISIONS,
+    DEFAULT_CLOCK_SPEED,
     DRAW,
     JUDGES,
     MAX_PRIZE_MONEY,
@@ -47,6 +49,7 @@ from api.PrizeFighterAPI import (
     PUNCH_LABELS,
     PUNCH_TARGETS,
     PUNCH_TYPES,
+    ROUND_SECONDS,
     STOPPAGES,
     TENDENCY_PAIRS,
     TKO_REASONS,
@@ -188,6 +191,17 @@ class ResultsTab(QWidget):
         self.mode_note = QLabel("")
         self.mode_note.setWordWrap(True)
         row.addWidget(self.mode_note, 1)
+        # the game clock the bout was played at, far right (not for SIMULATED: the bout isn't played)
+        self.clock_label = QLabel("Clock time")
+        self.clock_combo = QComboBox()
+        for speed in CLOCK_SPEEDS:
+            self.clock_combo.addItem(speed.capitalize(), speed)
+        self.clock_combo.setToolTip(" ".join(
+            f"{speed.capitalize()}: a round lasts {ROUND_SECONDS[speed]} real seconds." for speed in CLOCK_SPEEDS)
+            + " The game's default is Double.")
+        self.clock_combo.setCurrentIndex(self.clock_combo.findData(DEFAULT_CLOCK_SPEED))
+        row.addWidget(self.clock_label)
+        row.addWidget(self.clock_combo)
         return box
 
     def _build_result_page(self) -> QWidget:
@@ -426,6 +440,8 @@ class ResultsTab(QWidget):
         detailed = active and self.mode != "SIMULATED"
         for index in (1, 2, 3):                  # Scorecards, Punch statistics, Aftermath
             self.pages.setTabEnabled(index, detailed)
+        self.clock_combo.setEnabled(detailed)
+        self.clock_label.setEnabled(detailed)
         self.save_button.setEnabled(active)
         self.clear_button.setEnabled(active)
         if not can:
@@ -741,6 +757,7 @@ class ResultsTab(QWidget):
             stoppage_time_cs=time,
             tko_reason=self.reason_combo.currentData() if method == "TKO" else None,
             draw_type=self._draw_type(),
+            clock_speed=None if self.mode == "SIMULATED" else self.clock_combo.currentData(),
         )
         if self.mode in (None, "SIMULATED"):
             return result
@@ -769,6 +786,7 @@ class ResultsTab(QWidget):
         self.end_round_spin.setValue(1)
         self.reason_combo.setCurrentIndex(0)
         self.time_edit.setText(DEFAULT_TIME)
+        self.clock_combo.setCurrentIndex(self.clock_combo.findData(DEFAULT_CLOCK_SPEED))
         for widget in (self.winner_combo, self.method_combo, self.end_round_spin, self.reason_combo):
             widget.blockSignals(False)
         for spins in self.aftermath_spins.values():
@@ -781,7 +799,7 @@ class ResultsTab(QWidget):
 
     def clear(self) -> None:
         if not confirm_warning(self, "Clear the result", "Clear everything typed for this bout?",
-                               "The result, scorecards, punch statistics and aftermath go back to their defaults. "
+                               "The result, scorecards, punch statistics, aftermath and clock time go back to their defaults. "
                                "The recording mode is kept.", confirm_label="Clear"):
             return
         self._reset_inputs()
@@ -862,4 +880,6 @@ class ResultsTab(QWidget):
         return self._describe(bout, BoutResult(saved["recording_mode"], saved["winner_fighter_id"], saved["method"],
                                                saved["end_round"] if saved["method"] in STOPPAGES else None,
                                                saved["stoppage_time_cs"], saved["tko_reason"],
-                                               saved.get("draw_type"))) + f" ({saved['recording_mode']})"
+                                               saved.get("draw_type"))) + (
+            f" ({saved['recording_mode']}, {saved['clock_speed'].capitalize()} clock)" if saved.get("clock_speed")
+            else f" ({saved['recording_mode']})")

@@ -1,3 +1,9 @@
+"""Shared helpers for the analysis scripts: a read-only connection, the common queries, and plain-text printing.
+
+The analysis only ever reads. The database is opened read-only (SQLite refuses any write), so running an
+analysis can never change your data. Printing lives in analysis/formatter.py.
+"""
+
 from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import date
@@ -13,7 +19,7 @@ from api.PrizeFighterAPI import PUNCH_FIELDS, age_years_months
 # Connection
 # --------------------------------------------------------------------------- #
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
-    """ Open the tracker's database read-only (default: data/prizefighters.db) """
+    """Open the tracker's database read-only (default: data/prizefighters.db)."""
     path = Path(db_path) if db_path else database.DATA_DIR / database.DB_FILENAME
     if not path.exists():
         raise FileNotFoundError(f"No database at {path}. Run the tracker once to create it.")
@@ -27,6 +33,7 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
             "Open the tracker once (it upgrades the database), then run the analysis again."
         )
     return conn
+
 
 def counted(values, order: list | None = None) -> dict[str, int]:
     """Counts of values, ready for formatter.histogram: in `order` if given (then anything else), else most common first."""
@@ -42,6 +49,7 @@ def counted(values, order: list | None = None) -> dict[str, int]:
 def pct(part: float, whole: float) -> str:
     return f"{100 * part / whole:.1f}%" if whole else "-"
 
+
 def describe(values: list[float]) -> dict:
     """n, mean, median, sd, min, max (None for an empty list)."""
     if not values:
@@ -55,12 +63,14 @@ def describe(values: list[float]) -> dict:
         "max": max(values),
     }
 
+
 def describe_row(label: str, values: list[float]) -> list:
     d = describe(values)
     return [label, d["n"], d["mean"], d["median"], d["sd"], d["min"], d["max"]]
 
 
 DESCRIBE_HEADERS = ["", "n", "mean", "median", "sd", "min", "max"]
+
 
 def edge(pairs: list[tuple[float, float]]) -> tuple[int, int, int]:
     """For (winner's value, loser's value) pairs: how often the higher value won, the lower won, and ties."""
@@ -110,7 +120,8 @@ def month_label(year: int, month: int) -> str:
 def completed_bouts(conn: sqlite3.Connection) -> list[dict]:
     """Every bout with a recorded result, oldest first, with both fighters' fixed details.
 
-    Keys: bout_id, bout_date, division, weight_class_id, rounds, title, mode, method, draw_type, end_round,
+    Keys: bout_id, bout_date, division, weight_class_id, rounds, title, mode, clock_speed (NORMAL / DOUBLE;
+    None for SIMULATED), method, draw_type, end_round,
     stoppage_time_cs, tko_reason, winner, loser (None for a draw), red, blue, and per corner
     red_/blue_ + style, stance, reach, birthdate, country.
     """
@@ -119,6 +130,7 @@ def completed_bouts(conn: sqlite3.Connection) -> list[dict]:
         SELECT b.bout_id, b.bout_date, b.weight_class_id, w.name AS division, b.scheduled_rounds AS rounds,
                b.is_championship AS title, b.red_fighter_id AS red, b.blue_fighter_id AS blue,
                r.recording_mode AS mode, r.method, r.draw_type, r.end_round, r.stoppage_time_cs, r.tko_reason,
+               r.clock_speed,
                r.winner_fighter_id AS winner,
                fr.style AS red_style, fr.stance AS red_stance, fr.reach_in AS red_reach,
                fr.birthdate AS red_birthdate, fr.country AS red_country,
