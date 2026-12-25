@@ -599,6 +599,13 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return results.recent_results(conn, fighter_id, limit)
 
+    def undo_bout_result(self, bout_id: int) -> dict:
+        """Take back a saved result on fight night (in-game date = bout date) so it can be recorded again: removes
+        the result, its cards, punches and aftermath, the post-bout records dated that night, the win/loss/draw,
+        and a belt change it made; the bout goes back to 'evented'."""
+        with self._connect() as conn:
+            return results.undo_result(conn, bout_id, game_state.get_in_game_date(conn))
+
     def get_bout_result(self, bout_id: int) -> dict | None:
         """A recorded result with `scorecards`, `punches` and `aftermath` (lists of rows), or `None`."""
         with self._connect() as conn:

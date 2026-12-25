@@ -346,6 +346,10 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
                 by_target = sum(p.counts[name][index] for name in PUNCH_TARGETS)
                 if by_type != by_target:
                     errors.append(f"{where}: punches {kind} by type ({by_type}) don't add up to head + body ({by_target}).")
+        # guard: an all-zero punch grid means the bout was saved before its statistics were typed in
+        if not errors and sum(p.counts["head"][1] + p.counts["body"][1] for p in result.punches) == 0:
+            errors.append("Punch statistics: no punches were thrown in the whole bout. Type in the punch "
+                          "statistics before saving.")
         if result.method == "TKO" and result.tko_reason == "3 knockdown rule" and not errors:
             loser = blue_id if result.winner_fighter_id == red_id else red_id
             last = [p for p in result.punches if p.fighter_id == loser and p.round in (reached, None)]
@@ -364,6 +368,8 @@ def result_errors(bout: sqlite3.Row, result: BoutResult) -> list[str]:
             corner = "Red" if a.fighter_id == red_id else "Blue"
             if not 0 <= a.prize_money <= MAX_PRIZE_MONEY:
                 errors.append(f"{corner} corner: prize money must be from 0 to {MAX_PRIZE_MONEY}.")
+            elif a.prize_money == 0:     # guard: every fighter is paid; 0 means the aftermath wasn't typed in
+                errors.append(f"{corner} corner: no prize money. Type in the aftermath before saving.")
             if a.fans < 0 or a.xp < 0:
                 errors.append(f"{corner} corner: fans and XP can't be negative.")
             if set(a.tendency_changes) != set(AFTERMATH_TENDENCIES):
@@ -444,6 +450,55 @@ def record_result(conn: sqlite3.Connection, bout_id: int, result: BoutResult, to
         summary["title"] = title
     conn.execute("UPDATE bouts SET status = 'completed' WHERE bout_id = ?", (bout_id,))
     return summary
+
+
+def undo_result(conn: sqlite3.Connection, bout_id: int, today: date) -> dict:
+    """Take back a saved result, on fight night only (in-game date = the bout's date), so it can be recorded again.
+    Removes exactly what record_result added: the result, its scorecards, punch statistics and aftermath; the
+    win/loss/draw (and KO win) on both records; the post-bout career statistics, tendencies and skills (the
+    fighters' rows dated fight night); and a belt change made by this bout (the champion it replaced, or a vacant
+    belt, is restored). The bout goes back to 'evented', on its card. One transaction (the caller's).
+    Returns `{fighters: [red, blue], removed: {table: rows}}`."""
+    bout = _bout(conn, bout_id)
+    if bout is None:
+        raise ValueError(f"Bout #{bout_id} does not exist.")
+    result = conn.execute("SELECT * FROM bout_results WHERE bout_id = ?", (bout_id,)).fetchone()
+    if bout["status"] != "completed" or result is None:
+        raise ValueError("This bout has no saved result to undo.")
+    if bout["bout_date"] != today.isoformat():
+        raise ValueError(f"A result can only be undone on fight night ({bout['bout_date']}); the in-game date is "
+                         f"{today.isoformat()}. Later days may already depend on it.")
+    red_id, blue_id = bout["red_fighter_id"], bout["blue_fighter_id"]
+    removed: dict[str, int] = {}
+
+    # the belt: put back whoever this bout's result replaced (or leave the belt vacant if it was)
+    changes = conn.execute("SELECT * FROM belt_history WHERE bout_id = ?", (bout_id,)).fetchall()
+    if changes:
+        replaced = next((c["fighter_id"] for c in changes if c["event"] == "VACATED"), None)
+        conn.execute("UPDATE champion SET fighter_id = ? WHERE weight_class_id = ?", (replaced, bout["weight_class_id"]))
+        removed["belt_history"] = conn.execute("DELETE FROM belt_history WHERE bout_id = ?", (bout_id,)).rowcount
+
+    # the post-bout records (written dated fight night)
+    for table in ("career_statistics", "tendencies", "skills"):
+        removed[table] = conn.execute(
+            f"DELETE FROM {table} WHERE fighter_id IN (?, ?) AND recorded_in_game_date = ?",
+            (red_id, blue_id, bout["bout_date"]),
+        ).rowcount
+
+    # the professional records
+    if result["method"] == DRAW:
+        conn.execute("UPDATE records SET draws = draws - 1 WHERE fighter_id IN (?, ?)", (red_id, blue_id))
+    else:
+        winner = result["winner_fighter_id"]
+        loser = blue_id if winner == red_id else red_id
+        ko = 1 if result["method"] in STOPPAGES else 0
+        conn.execute("UPDATE records SET wins = wins - 1, ko_wins = ko_wins - ? WHERE fighter_id = ?", (ko, winner))
+        conn.execute("UPDATE records SET losses = losses - 1 WHERE fighter_id = ?", (loser,))
+
+    for table in ("bout_aftermath", "bout_punch_stats", "bout_scorecards", "bout_results"):
+        removed[table] = conn.execute(f"DELETE FROM {table} WHERE bout_id = ?", (bout_id,)).rowcount
+    conn.execute("UPDATE bouts SET status = 'evented' WHERE bout_id = ?", (bout_id,))
+    return {"fighters": [red_id, blue_id], "removed": removed}
 
 
 # --------------------------------------------------------------------------- #

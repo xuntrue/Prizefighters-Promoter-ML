@@ -329,6 +329,11 @@ def check_results(tab, api, saturday, bouts) -> None:
     for judge in (2, 3):
         tab.score_spins[(judge, 1, "blue")].setValue(8)
     assert "Knockdowns" not in tab.score_note.text()
+    calls = len(QMessageBox.calls)
+    tab.save_button.click()                                                               # refused: no prize money typed
+    assert len(QMessageBox.calls) == calls + 1 and "no prize money" in QMessageBox.calls[-1][2]
+    for corner, prize in (("red", 600), ("blue", 300)):
+        tab.aftermath_spins[corner]["prize_money"].setValue(prize)
     tab.save_button.click()
     after = api.get_record_for_fighter(red_id)
     assert (after["wins"], after["ko_wins"]) == (before["wins"] + 1, before["ko_wins"] + 1)
@@ -343,6 +348,12 @@ def check_results(tab, api, saturday, bouts) -> None:
     tab.choose_mode("TOTAL")
     assert tab.clock_combo.isEnabled() and tab.clock_combo.currentData() == "DOUBLE"     # back to the default
     tab.clock_combo.setCurrentIndex(tab.clock_combo.findData("NORMAL"))
+    for corner in ("red", "blue"):
+        tab.aftermath_spins[corner]["prize_money"].setValue(250)
+        fighter = tab.current_bout()[f"{corner}_fighter_id"]
+        for field in ("jab", "head"):                                                    # 10 of 40 jabs, all to the head
+            tab.punch_spins[(fighter, None, field, "thrown")].setValue(40)
+            tab.punch_spins[(fighter, None, field, "landed")].setValue(10)
     tab.winner_combo.setCurrentIndex(tab.winner_combo.findData("DRAW"))
     assert len(tab.score_spins) == 6 and tab.score_spins[(1, None, "red")].value() == 60   # totals start at 10 x rounds
     tab.score_spins[(1, None, "blue")].setValue(57)                                       # judge 1 has red ahead: 1-0-2 is still a draw
@@ -358,6 +369,7 @@ def check_results(tab, api, saturday, bouts) -> None:
     assert (saved["method"], saved["draw_type"], saved["clock_speed"]) == ("DRAW", "SD", "NORMAL"), saved
     assert "draw (split draw)" in tab.status_label.text()
     print("OK: Results TOTAL: cards that disagree with a draw refused, then saved.")
+
 
     # SIMULATED, the prelim: only the result; the detail pages stay off
     tab.choose_mode("SIMULATED")
@@ -376,6 +388,23 @@ def check_results(tab, api, saturday, bouts) -> None:
     assert saved["clock_speed"] is None
     assert "all recorded" in tab.card_combo.itemText(tab.card_combo.currentIndex()) and not tab.save_button.isEnabled()
     print("OK: Results SIMULATED: result only, Clear asks first; the event shows 'all recorded'.")
+
+    # Undo on fight night: the prelim's saved result is taken back, the bout opens again; then it is saved again
+    assert tab.undo_button.isEnabled() and not tab.save_button.isEnabled()
+    QMessageBox.auto_confirm = False
+    tab.undo_button.click()                                                                # declined: nothing undone
+    assert api.get_bout_result(prelim) is not None
+    QMessageBox.auto_confirm = True
+    tab.undo_button.click()
+    assert api.get_bout_result(prelim) is None and "Undone:" in tab.status_label.text(), tab.status_label.text()
+    assert not tab.undo_button.isEnabled() and all(b.isEnabled() for b in tab.mode_buttons.values())
+    tab.choose_mode("SIMULATED")
+    tab.winner_combo.setCurrentIndex(tab.winner_combo.findData("blue"))
+    tab.method_combo.setCurrentIndex(tab.method_combo.findText("TKO"))
+    tab.end_round_spin.setValue(2)
+    tab.save_button.click()
+    assert api.get_bout_result(prelim)["method"] == "TKO"
+    print("OK: Results Undo: asks first, removes the saved result on fight night, and the bout records again.")
 
 
 def check_prefight_profile(tab, api, bout_id: int) -> None:

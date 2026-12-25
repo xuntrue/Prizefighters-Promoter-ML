@@ -300,6 +300,10 @@ class ResultsTab(QWidget):
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
         row.addWidget(self.status_label, 1)
+        self.undo_button = QPushButton("Undo result")
+        self.undo_button.setToolTip("Fight night only: remove this bout's saved result so it can be recorded again.")
+        self.undo_button.clicked.connect(self.undo)
+        row.addWidget(self.undo_button)
         self.clear_button = QPushButton("Clear")
         self.save_button = QPushButton("Save result")
         self.save_button.setDefault(True)
@@ -444,6 +448,8 @@ class ResultsTab(QWidget):
         self.clock_label.setEnabled(detailed)
         self.save_button.setEnabled(active)
         self.clear_button.setEnabled(active)
+        bout = self.current_bout()
+        self.undo_button.setEnabled(bool(bout) and self.event_open and bout["status"] == "completed")
         if not can:
             bout = self.current_bout()
             self.mode_note.setText("" if bout is None or bout["status"] == "completed" or self.event_open
@@ -820,7 +826,7 @@ class ResultsTab(QWidget):
             f"Recorded as {result.mode}. Both fighters' records are updated and the bout is marked completed"
             + ("." if result.mode == "SIMULATED" else
                "; new career statistics and tendencies records are added from this bout where the Friday "
-               "pre-fight data is current.") + " This can't be undone from here.",
+               "pre-fight data is current.") + " It can be undone on fight night with Undo result.",
             confirm_label="Save result",
         ):
             return
@@ -838,6 +844,31 @@ class ResultsTab(QWidget):
             self._load_bout(self.current_bout())
         self.status_label.setText(f"Saved: {self._describe(bout, result)}. Records updated. "
                                   + self._describe_updates(bout, summary))
+
+    def undo(self) -> None:
+        """Fight night only: take back exactly what saving this bout's result added, so it can be recorded again."""
+        bout = self.current_bout()
+        if bout is None or not self.event_open or bout["status"] != "completed":
+            return
+        saved = self.api.get_bout_result(bout["bout_id"])
+        if not confirm_warning(
+            self, "Undo the result",
+            f"Undo the saved result: {self._describe_saved(bout, saved)}?",
+            "The scorecards, punch statistics and aftermath are deleted, both records go back, the career statistics, "
+            "tendencies and skills records added tonight are deleted, and a belt won tonight goes back to its "
+            "previous holder. The bout is open to record again.",
+            confirm_label="Undo result",
+        ):
+            return
+        try:
+            self.api.undo_bout_result(bout["bout_id"])
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot undo the result", str(exc))
+            return
+        self.refresh()
+        self._load_bout(self.current_bout())
+        self._update_enabled()
+        self.status_label.setText(f"Undone: {self._describe_saved(bout, saved)}. Record the bout again.")
 
     # ------------------------------------------------------------------ #
     # Wording
