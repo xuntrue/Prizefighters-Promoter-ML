@@ -288,7 +288,7 @@ The red/blue corner is stored and matters (real-life bias toward the red corner)
 |---|---|
 | `get_scheduling_status() -> tuple[bool, str]` | `(open, message)`: bouts can only be scheduled while the in-game date is a Monday or Friday. |
 | `get_upcoming_bout_days(count: int) -> list[date]` | The next `count` bout Saturdays after the current in-game date (skipped weeks excluded). |
-| `get_eligible_fighters(weight_class_id: int) -> list[dict]` | Active fighters whose STORED weight class is this one, with their record, for picking corners. |
+| `get_eligible_fighters(weight_class_id: int) -> list[dict]` | Active fighters whose STORED weight class is this one, with their record and current `weight_lbs`, for picking corners. |
 | `get_championship_status(weight_class_id: int, red_id: int \| None, blue_id: int \| None, exclude_bout_id: int \| None = None) -> dict` | Could a bout between these two be for the title? `{allowed, reason, champion_id, champion_name}`. `exclude_bout_id`: the bout being edited, so it doesn't block its own title slot. |
 | `schedule_bout(bout: NewBout) -> int` | Schedule a bout as of the current in-game date; returns the bout_id. See the scheduling rules below. |
 | `get_pending_bouts() -> list[dict]` | Every bout that isn't completed, soonest first (status `scheduled`, `evented` or `meta`). Keys: `bout_id, status, bout_date, scheduled_rounds, is_championship, weight_class_id, weight_class, red_fighter_id, blue_fighter_id, red_name, blue_name`. |

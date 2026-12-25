@@ -47,6 +47,7 @@ def eligible_fighters(conn: sqlite3.Connection, weight_class_id: int) -> list[di
     rows = conn.execute(
         """
         SELECT f.fighter_id, f.first_name, f.last_name, f.nickname, f.nickname_placement, f.birthdate, f.country,
+               f.weight_lbs,
                (SELECT MIN(b.bout_date) FROM bouts b WHERE b.status <> 'completed'
                   AND f.fighter_id IN (b.red_fighter_id, b.blue_fighter_id)) AS booked_bout_date,
                COALESCE(r.wins, 0) AS wins, COALESCE(r.ko_wins, 0) AS ko_wins,
@@ -76,6 +77,7 @@ def comparison_stats(fighter: dict, today: date) -> dict:
         "ko_pct": int(100 * ko_wins / wins + 0.5) if wins else 0,
         "losses": fighter["losses"],
         "draws": fighter["draws"],
+        "weight_lbs": fighter["weight_lbs"],       # the current weight (Edit fighters), not a pre-fight snapshot
     }
 
 def championship_status(

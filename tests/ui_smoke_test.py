@@ -133,6 +133,20 @@ def check_schedule_gyms(tab, api, world, welterweight: int) -> None:
     tab.red.setCurrentIndex(tab.red.findData(a))
     tab.blue.setCurrentIndex(tab.blue.findData(b))
     assert "Shared Gym" in tab._red_stats["gym"].text() and "(01 Feb 2027)" in tab._red_stats["gym"].text()
+    # weight, right under the stars: same weight -> no gap; b 2 lbs lighter (test-only edit) -> no gap while
+    # SHOW_WEIGHT_GAP is off, "(+2 lbs)" on a only once it is on
+    assert tab._red_stats["weight"].text() == tab._blue_stats["weight"].text() == "Weight: 147 lbs"
+    import sqlite3
+    with sqlite3.connect(api._db_path) as conn:
+        conn.execute("UPDATE fighters SET weight_lbs = 145 WHERE fighter_id = ?", (b,))     # still a welterweight
+    tab._on_weight_class_changed(keep_corners=True)
+    assert tab._blue_stats["weight"].text() == "Weight: 145 lbs", tab._blue_stats["weight"].text()
+    assert not schedule.SHOW_WEIGHT_GAP and tab._red_stats["weight"].text() == "Weight: 147 lbs"
+    schedule.SHOW_WEIGHT_GAP = True
+    tab._update_comparison()
+    assert tab._blue_stats["weight"].text() == "Weight: 145 lbs", tab._blue_stats["weight"].text()
+    assert tab._red_stats["weight"].text().startswith("Weight: 147 lbs") and "(+2 lbs)" in tab._red_stats["weight"].text()
+    schedule.SHOW_WEIGHT_GAP = False
     # star rating: a has no attributes yet; give b a record of 63 points -> 3.6 stars
     assert tab._red_stars.value is None and tab._red_star_note.text() == "no attributes yet"
     api.add_attributes(b, Attributes(*[6.0] * 5, *[5.5] * 6))

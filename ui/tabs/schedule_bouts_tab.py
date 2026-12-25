@@ -1,7 +1,7 @@
 """Schedule Bouts tab: pick a division, two fighters, a Saturday and the scheduled rounds.
 
 Under the two corners: a star rating from each fighter's latest attributes (sum / STAR_DIVISOR, at most 6
-stars, the last one partly filled), their stats side by side (age, record, rank, gym), then each fighter's last
+stars, the last one partly filled), their stats side by side (weight with the gap on the heavier one, age, record, rank, gym), then each fighter's last
 RECENT_BOUTS recorded results (W/L/D, method, opponent with flag, date) to help matchmaking.
 With GYM_POLICY on, two fighters under contract with the same gym can't be booked against each other. A fighter
 stopped (KO/TKO) in their last bout can't fight again within the medical suspension (api/bouts.py,
@@ -56,7 +56,8 @@ DEFAULT_ROUNDS = 10
 STATUS_ROLE = int(Qt.ItemDataRole.UserRole) + 1   # extra item data: the bout's status
 EMPTY = "\u2014"
 RED_COLOR, BLUE_COLOR = "#d32f2f", "#1976d2"
-COMPARE_ROWS = ("age", "record", "rank", "gym")           # the rows compared under the two corners
+COMPARE_ROWS = ("weight", "age", "record", "rank", "gym")  # the rows compared under the two corners (weight first,
+                                                           # right under the star rating)
 WINS_COLOUR, LOSSES_COLOUR, DRAWS_COLOUR, CHAMPION_COLOUR = "#2e7d32", "#d32f2f", "#1976d2", "#c9a227"
 RECENT_BOUTS = 3                                            # how many recent results each corner shows
 OUTCOME_COLOURS = {"W": "#2e7d32", "L": "#d32f2f", "D": None}
@@ -64,6 +65,7 @@ BOUT_COLUMNS = ["Date", "Weight class", "Red corner", "Blue corner", "Rounds", "
 DATE_COL, DIVISION_COL, TITLE_COL, STATUS_COL = 0, 1, 5, 6
 STATUS_ORDER = ("scheduled", "evented", "meta")
 DIVISION_FILTER_CHARS = 6   # the division filter box is sized for this many characters, not its longest name
+SHOW_WEIGHT_GAP = False     # True: the heavier fighter's Weight row also shows the gap in grey, e.g. '150 lbs (+3 lbs)'
 GYM_POLICY = True           # True: two fighters with active contracts at the same gym can't be booked against each other
 GYM_ENDING_MONTHS = 3       # a gym contract ending within this many months of the in-game date shows its end date
 GYM_CLASH_COLOUR = "#d32f2f"
@@ -381,6 +383,8 @@ class ScheduleBoutsTab(QWidget):
             standing = self.api.get_division_standing(class_id, fighter_id) if fighter and class_id is not None else None
             texts = self._comparison_texts(comparison_stats(fighter, today) if fighter else None, standing)
             texts["gym"] = self._gym_text(self.api.get_active_contract(fighter_id) if fighter else None, today, bool(fighter))
+            if fighter and SHOW_WEIGHT_GAP:
+                texts["weight"] += self._weight_gap(fighter, self._other_fighter(combo))
             for key, label in labels.items():
                 label.setText(texts[key])
         for combo, stars, note in ((self.red, self._red_stars, self._red_star_note),
@@ -430,7 +434,7 @@ class ScheduleBoutsTab(QWidget):
         """Age; Record as Wins(KOs)-Losses-Draws (green, red, blue); Rank in the division's latest ranking
         (#n, '-' if not ranked, 'Champion' in gold)."""
         if stats is None:
-            return {"age": f"Age: {EMPTY}", "record": f"Record: {EMPTY}", "rank": f"Rank: {EMPTY}", "gym": f"Gym: {EMPTY}"}
+            return {"weight": f"Weight: {EMPTY}", "age": f"Age: {EMPTY}", "record": f"Record: {EMPTY}", "rank": f"Rank: {EMPTY}", "gym": f"Gym: {EMPTY}"}
 
         def plural(n: int, word: str) -> str:
             return f"{n} {word}{'' if n == 1 else 's'}"
@@ -445,11 +449,24 @@ class ScheduleBoutsTab(QWidget):
         else:
             rank = "-"
         return {
+            "weight": f"Weight: {stats['weight_lbs']} lbs",
             "age": f"Age: {plural(stats['age_years'], 'year')}, {plural(stats['age_months'], 'month')}",
             "record": f"Record: {record}",
             "rank": f"Rank: {rank}",
             "gym": f"Gym: {EMPTY}",
         }
+
+    def _other_fighter(self, combo: QComboBox) -> dict | None:
+        """The eligible-fighters row chosen in the other corner, or None."""
+        other_id = (self.blue if combo is self.red else self.red).currentData()
+        return next((f for f in self._eligible if f["fighter_id"] == other_id), None)
+
+    @staticmethod
+    def _weight_gap(fighter: dict, other: dict | None) -> str:
+        """' (+n lbs)' in grey on the heavier fighter when both corners are chosen; '' otherwise."""
+        if other is None or fighter["weight_lbs"] <= other["weight_lbs"]:
+            return ""
+        return f' <span style="color:#888;">(+{fighter["weight_lbs"] - other["weight_lbs"]} lbs)</span>'
 
     def _gym_text(self, contract: dict | None, today: date, chosen: bool) -> str:
         """'Gym: [flag] Name', plus the end date when it ends within GYM_ENDING_MONTHS; 'Gym: -' with no contract."""
