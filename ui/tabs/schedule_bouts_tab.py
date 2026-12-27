@@ -491,8 +491,7 @@ class ScheduleBoutsTab(QWidget):
         return None
 
     def _update_gym_note(self, *_args) -> None:
-        """Under the pickers: same gym (an error with GYM_POLICY on), then any medical suspension: red when the
-        chosen date is too soon, grey when no date is chosen yet, nothing once the date is clear of it."""
+        """ Under the pickers: same gym (an error with GYM_POLICY on), then any medical suspension: red when the chosen date is too soon, grey when no date is chosen yet, nothing once the date is clear of it."""
         lines = []
         gym = self._gym_clash()
         if gym is not None and GYM_POLICY:

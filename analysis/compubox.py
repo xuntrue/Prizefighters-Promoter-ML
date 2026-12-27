@@ -1,7 +1,12 @@
-"""Real-world punch statistics: CompuBox fight reports (PDF) from compuboxdata.com.
+"""Real-world punch statistics: CompuBox fight reports from compuboxdata.com, as PDFs or saved web pages.
 
-Reads every PDF in data/real-world-data/compubox/, parses it, checks it, and prints how real fighters punch:
-output and accuracy, jabs vs power punches, the body, how winners differ from losers, and the pace by round.
+Reads every PDF in data/real-world-data/compubox/ and every stats page saved by analysis/compubox_fetch.py in
+its pages/<id>/ folders, parses them, checks them, and prints how real fighters punch: output and accuracy, jabs
+vs power punches, the body, how winners differ from losers, and the pace by round.
+
+A saved stats page carries the whole bout as JSON in its `data-page` attribute (the page's own data, so no
+tables are scraped): `parse_page` turns it into the same Fight a PDF gives. A bout that exists as both a PDF and
+a page (the page's event name, e.g. OVEZIM12242026, is the PDF's file name) is counted once, from the PDF.
 
 A CompuBox report holds, for both fighters: landed/thrown per round for total punches, jabs and power
 punches ("-/-" for scheduled rounds a stoppage left unfought), then the whole-fight totals with body punches
@@ -12,17 +17,19 @@ Later, to compare with Prizefighters 2: CompuBox's jab = the game's jab; its pow
 hooks and uppercuts; body landed = the game's body landed. `fighter_rounds()` gives one flat row per fighter
 per round, ready for that comparison.
 
-Needs pypdf (`pip install pypdf`). Reading PDFs is the only thing here that touches files; the database is
-not used.
+Needs pypdf (`pip install pypdf`) for the PDFs; the pages need nothing extra. Reading these files is the only
+thing here that touches files; the database is not used.
 """
 
 from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
+import html
 import importlib.util
+import json
 import logging
 import re
 import sqlite3
@@ -33,6 +40,8 @@ from analysis.common import DESCRIBE_HEADERS, EDGE_HEADERS, describe_row, edge_r
 from api import database
 
 COMPUBOX_DIR = database.DATA_DIR / "real-world-data" / "compubox"
+PAGES_SUBDIR = "pages"         # <COMPUBOX_DIR>/pages/<stats id>/page.html, written by analysis/compubox_fetch.py
+PAGE_FILE = "page.html"
 PUNCH_KINDS = ("total", "jab", "power")
 SECTION_TITLES = {             # the per-round tables, by their title line
     "total punches landed / thrown": "total",
@@ -59,6 +68,9 @@ _FINAL_NUMBERS = r"\s*(\d+)\s*(?:\((\d+)\))?\s*/\s*(\d+)" * 3 + r"\s*$"
 _FINAL_ROW = re.compile(r"^(?P<name>.*?[A-Za-z].*?)\s" + _FINAL_NUMBERS)
 _FINAL_NUMBERS_ONLY = re.compile(r"^" + _FINAL_NUMBERS)        # the name was wrapped onto the line(s) above
 _NAME_ONLY = re.compile(r"^[^\d%/()]*[A-Za-z][^\d%/()]*$")       # e.g. "VALENZUELA" then "JR" on its own line
+_DATA_PAGE = re.compile(r'\bdata-page="([^"]*)"')
+PAGE_KEYS = {"total": "total", "jab": "jabs", "power": "power"}   # our kind -> the page's key prefix
+DRAW_CODES = {"SD": "SDRAW", "MD": "MDRAW"}                       # a page's decision code when its name says draw
 
 
 @dataclass
@@ -250,16 +262,85 @@ def _check(fight: Fight) -> None:
         fight.problems.append(f"The result says round {fight.end_round} but the tables have {fight.rounds} rounds.")
 
 
-def load_fights(directory: Path = COMPUBOX_DIR) -> tuple[list[Fight], list[tuple[str, str]]]:
-    """Every readable report in `directory` (oldest first), and (file, reason) for those that couldn't be read."""
+def page_files(directory: Path = COMPUBOX_DIR) -> list[Path]:
+    """The saved stats pages: <directory>/pages/<id>/page.html."""
+    return sorted((directory / PAGES_SUBDIR).glob(f"*/{PAGE_FILE}"), key=lambda p: p.parent.name)
+
+
+def load_fights(directory: Path = COMPUBOX_DIR, read_pdfs: bool = True) -> tuple[list[Fight], list[tuple[str, str]]]:
+    """Every readable report in `directory`, PDFs and saved pages (oldest first), and (file, reason) for those that
+    couldn't be read. A page whose bout is also a PDF is left out (the PDF counts). `read_pdfs=False`: pages only."""
     fights, failed = [], []
-    for path in sorted(directory.glob("*.pdf"), key=lambda p: p.name.lower()):
+    pdfs = sorted(directory.glob("*.pdf"), key=lambda p: p.name.lower()) if read_pdfs else []
+    for path in pdfs:
         try:
             fights.append(parse_report(read_pdf_text(path), path.name))
         except Exception as exc:   # a broken or unexpected file must not stop the others
             failed.append((path.name, str(exc) or type(exc).__name__))
+    have = {p.stem.upper() for p in pdfs}
+    for path in page_files(directory):
+        name = f"{PAGES_SUBDIR}/{path.parent.name}"
+        try:
+            fight, event_name = parse_page(path.read_text(encoding="utf-8"), name)
+        except Exception as exc:
+            failed.append((name, str(exc) or type(exc).__name__))
+            continue
+        if event_name.upper() not in have:
+            fights.append(fight)
     fights.sort(key=lambda f: (f.fight_date or date.max, f.file))
     return fights, failed
+
+
+def parse_page(page_html: str, file: str = "") -> tuple[Fight, str]:
+    """A saved compuboxdata.com stats page -> (Fight, the event name, e.g. 'OVEZIM12242026'). Raises ValueError when
+    the page has no bout data. Fighters keep the page's order (red, then blue); names are the surname as in the PDFs
+    (everything after the first name), the full names go in first_name/second_name, winner first."""
+    found = _DATA_PAGE.search(page_html)
+    if not found:
+        raise ValueError("no bout data in the page (no data-page attribute): save it again with compubox_fetch")
+    report = json.loads(html.unescape(found.group(1))).get("props", {}).get("report") or {}
+    event = report.get("event") or {}
+    if not report.get("roundByRound") or not event:
+        raise ValueError("the page has no round-by-round statistics")
+    fight = Fight(file)
+    fight.method = (event.get("decision_abv") or "").upper() or None
+    if event.get("winner_id") is None and "draw" in (event.get("decision") or "").lower() \
+            and fight.method not in NO_WINNER_METHODS:                  # e.g. 'SD' + 'Split Draw' -> SDRAW
+        fight.method = DRAW_CODES.get(fight.method, "DRAW")
+    fight.end_round = event.get("rounds_fought")
+    fight.scheduled_rounds = event.get("rounds_scheduled") or 0
+    try:
+        fight.fight_date = datetime.strptime(event.get("event_date", ""), "%B %d, %Y").date()
+    except ValueError:
+        fight.problems.append(f"Unreadable date '{event.get('event_date')}'.")
+    fight.place = " ".join(w if len(w.strip(",")) <= 2 else w.title() for w in (event.get("city") or "").split())
+
+    sides = ("fighter1", "fighter2")
+    full = [" ".join((report.get(side) or {}).get("name", "").split()).upper() for side in sides]
+    rounds = sorted(report["roundByRound"], key=lambda r: r["round"])
+    if fight.end_round and len(rounds) > fight.end_round:     # never fought: nothing to count
+        rounds = rounds[:fight.end_round]
+    totals = report.get("totals") or {}
+    for side, name in zip(sides, full):
+        corner = Corner(name.split(" ", 1)[1] if " " in name else name)
+        for kind, key in PAGE_KEYS.items():
+            corner.rounds[kind] = [(r[side][f"{key}_landed"], r[side][f"{key}_thrown"]) for r in rounds]
+            corner.columns[kind] = fight.scheduled_rounds or len(rounds)
+            if side in totals:
+                corner.final[kind] = (totals[side][f"{key}_landed"], totals[side][f"{key}_thrown"])
+                corner.body_landed[kind] = totals[side]["body_landed" if kind == "total" else f"{key}_body_landed"]
+        fight.corners.append(corner)
+
+    winner_id = event.get("winner_id")
+    ids = [(report.get(side) or {}).get("fighter_id") for side in sides]
+    if winner_id is not None and winner_id in ids:
+        fight.winner = ids.index(winner_id)
+    elif fight.method not in NO_WINNER_METHODS and fight.method != "NC":
+        fight.problems.append(f"Result '{report.get('result')}' names no fighter of this bout: winner unknown.")
+    order = [fight.winner, 1 - fight.winner] if fight.winner is not None else [0, 1]
+    fight.first_name, fight.second_name = full[order[0]], full[order[1]]
+    _check(fight)
+    return fight, event.get("event_name") or ""
 
 
 def fighter_rounds(fights: list[Fight]) -> list[dict]:
@@ -288,10 +369,10 @@ def run(conn: sqlite3.Connection | None = None, directory: Path = COMPUBOX_DIR) 
     if not directory.exists():
         formatter.note(f"No folder {directory}. Put CompuBox PDF reports there.")
         return
-    if importlib.util.find_spec("pypdf") is None:
-        formatter.note("pypdf is not installed: run `pip install pypdf` to read the CompuBox PDFs.")
-        return
-    fights, failed = load_fights(directory)
+    read_pdfs = importlib.util.find_spec("pypdf") is not None
+    if not read_pdfs:
+        formatter.note("pypdf is not installed: run `pip install pypdf` to read the CompuBox PDFs (pages only for now).")
+    fights, failed = load_fights(directory, read_pdfs)
     _files(directory, fights, failed)
     if not fights:
         return
@@ -303,7 +384,9 @@ def run(conn: sqlite3.Connection | None = None, directory: Path = COMPUBOX_DIR) 
 
 def _files(directory: Path, fights: list[Fight], failed: list[tuple[str, str]]) -> None:
     formatter.subtitle("Files")
-    formatter.note(f"{len(fights) + len(failed)} PDF(s) in {directory}: {len(fights)} read, {len(failed)} not.")
+    pages = sum(f.file.startswith(f"{PAGES_SUBDIR}/") for f in fights)
+    formatter.note(f"{len(fights) + len(failed)} report(s) in {directory}: {len(fights)} read "
+                   f"({len(fights) - pages} PDF, {pages} saved page), {len(failed)} not.")
     for name, reason in failed:
         formatter.note(f"  not read: {name}: {reason}")
     flagged = [f for f in fights if f.problems]

@@ -4,7 +4,9 @@ The reports here are invented (made-up fighters and numbers) in the layout of a 
 no real report needs to be in the repository. Covers: parsing a stoppage (winner, date MM/DD/YY, place,
 per-round tables, final report with body punches); a draw (no winner); a decision where the winner is
 named second in the tables; rows wrapped onto a second line; the consistency checks; a file that isn't
-a report; and the printed analysis, from text and (when reportlab is installed) from real PDF files.
+a report; the printed analysis, from text and (when reportlab is installed) from real PDF files; and saved
+stats pages (an invented page in the compuboxdata.com layout): a stoppage, a draw, a page without data, and a
+bout saved as both a PDF and a page (counted once).
 Needs pypdf for the PDF tests; never touches data/.
 
     python tests/test_compubox.py            (add --quiet, or -k name)
@@ -16,8 +18,10 @@ from datetime import date
 from pathlib import Path
 
 import argparse
+import html
 import importlib.util
 import io
+import json
 import re
 import sys
 import tempfile
@@ -241,7 +245,8 @@ def test_reads_pdf_files_and_skips_bad_ones():
         out = io.StringIO()
         with redirect_stdout(out):
             compubox.run(None, folder)
-        assert "4 PDF(s)" in out.getvalue() and "2 read, 2 not" in out.getvalue()  and "Rivers" in out.getvalue()
+        assert "4 report(s)" in out.getvalue() and "2 read (2 PDF, 0 saved page), 2 not" in out.getvalue()
+        assert "Rivers" in out.getvalue()
 
 
 def test_missing_folder():
@@ -249,6 +254,100 @@ def test_missing_folder():
     with redirect_stdout(out):
         compubox.run(None, Path(tempfile.gettempdir()) / "no-such-compubox-folder")
     assert "No folder" in out.getvalue()
+
+
+# --------------------------------------------------------------------------- #
+# Saved stats pages (analysis/compubox_fetch.py)
+# --------------------------------------------------------------------------- #
+def make_page(red: str, blue: str, rounds: list[tuple], winner: int | None, decision: str,
+              scheduled: int, event_name: str = "STOBLA03142026", body: tuple = (9, 2), decision_name: str = "") -> str:
+    """An invented stats page in the compuboxdata.com layout: the bout as JSON in data-page (HTML-escaped).
+    rounds: per round ((red jabs L, T, power L, T), (blue ...)); winner: 0 red, 1 blue, None no winner."""
+    def side(j_l, j_t, p_l, p_t):
+        return {"jabs_landed": j_l, "jabs_thrown": j_t, "power_landed": p_l, "power_thrown": p_t,
+                "total_landed": j_l + p_l, "total_thrown": j_t + p_t, "body_landed": 0, "knockdowns": 0}
+    by_round = [{"round": n, "fighter1": side(*r), "fighter2": side(*b)} for n, (r, b) in enumerate(rounds, start=1)]
+    totals = {}
+    for i, key in enumerate(("fighter1", "fighter2")):
+        t = {k: sum(r[key][k] for r in by_round) for k in by_round[0][key]}
+        t |= {"jabs_body_landed": 1, "power_body_landed": body[i] - 1, "body_landed": body[i]}
+        totals[key] = t
+    ids = (501, 502)
+    report = {"event": {"event_id": 9001, "event_name": event_name, "event_date": "March 14, 2026",
+                        "rounds_scheduled": scheduled, "rounds_fought": len(rounds), "decision_abv": decision,
+                        "decision": decision_name,
+                        "winner_id": None if winner is None else ids[winner], "city": "LAS VEGAS, NV"},
+              "fighter1": {"fighter_id": ids[0], "name": red}, "fighter2": {"fighter_id": ids[1], "name": blue},
+              "roundByRound": by_round, "totals": totals, "note": None}
+    data = json.dumps({"component": "Public/FightStats", "props": {"report": report}})
+    return f'<html><body><div id="app" data-page="{html.escape(data, quote=True)}"></div></body></html>'
+
+
+PAGE_STOPPAGE = make_page("SAM STONE", "LUIS DE LA ROSA",
+                          [((5, 12, 6, 14), (3, 15, 2, 9)), ((7, 11, 9, 13), (2, 10, 1, 8)), ((2, 4, 6, 8), (0, 3, 1, 2))],
+                          winner=1 - 1, decision="TKO", scheduled=10)
+PAGE_DRAW = make_page("ANA DUNN", "MIA FROST", [((4, 10, 4, 10), (5, 12, 3, 8))] * 4, winner=None, decision="SD",
+                      scheduled=4, event_name="DUNFRO02022026", decision_name="Split Draw")
+
+
+def test_page_stoppage():
+    """Red wins by TKO in round 3 of 10: names, winner, result, date, place, rounds, totals and body punches."""
+    fight, event = compubox.parse_page(PAGE_STOPPAGE, "pages/9001")
+    say(f"{fight.label()}  {fight.method} {fight.end_round}  {fight.rounds}/{fight.scheduled_rounds}  {fight.problems}")
+    assert event == "STOBLA03142026" and fight.label() == "Stone def. De La Rosa"
+    assert (fight.first_name, fight.second_name) == ("SAM STONE", "LUIS DE LA ROSA")
+    assert (fight.method, fight.end_round, fight.rounds, fight.scheduled_rounds) == ("TKO", 3, 3, 10)
+    assert fight.fight_date == date(2026, 3, 14) and fight.place == "Las Vegas, NV" and fight.stopped
+    red = fight.corners[0]
+    assert red.rounds["total"] == [(11, 26), (16, 24), (8, 12)] and red.final["total"] == (35, 62)
+    assert red.body_landed == {"total": 9, "jab": 1, "power": 8} and fight.problems == []
+
+
+def test_page_draw_and_blue_winner():
+    """A split draw (code SD, name 'Split Draw', no winner) reads as SDRAW; the same bout with blue winning lists
+    blue first in the names."""
+    fight, _ = compubox.parse_page(PAGE_DRAW)
+    assert fight.method == "SDRAW" and fight.winner is None and fight.label() == "Dunn vs Frost" and fight.problems == []
+    blue = compubox.parse_page(PAGE_DRAW.replace("&quot;winner_id&quot;: null", "&quot;winner_id&quot;: 502")
+                               .replace("Split Draw", "Split Decision"))[0]
+    assert blue.method == "SD" and blue.winner == 1 and blue.first_name == "MIA FROST" and blue.label() == "Frost def. Dunn"
+
+
+def test_page_checks_and_bad_pages():
+    """The same consistency checks as a PDF; a page with no bout data is refused."""
+    tampered = PAGE_DRAW.replace("&quot;total_thrown&quot;: 20", "&quot;total_thrown&quot;: 21", 1)
+    fight, _ = compubox.parse_page(tampered)
+    say(f"{fight.problems}")
+    assert any("is not jabs + power" in p for p in fight.problems)
+    for page in ("<html><body>loading</body></html>", '<div data-page="{&quot;props&quot;: {}}"></div>'):
+        try:
+            compubox.parse_page(page)
+        except ValueError as exc:
+            say(f"refused: {exc}")
+        else:
+            raise AssertionError("accepted a page without bout data")
+
+
+def test_reads_pages_and_skips_a_bout_already_in_a_pdf():
+    """pages/<id>/page.html are read with the PDFs; a page whose event name matches a PDF's file name is left
+    out; a page that can't be read is listed as failed. Pages need no pypdf."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        for stats_id, page in (("9001", PAGE_STOPPAGE), ("9002", PAGE_DRAW), ("9003", "<html>no data</html>")):
+            (folder / "pages" / stats_id).mkdir(parents=True)
+            (folder / "pages" / stats_id / "page.html").write_text(page, encoding="utf-8")
+        fights, failed = compubox.load_fights(folder, read_pdfs=False)
+        say(f"read {[f.file for f in fights]}; failed {[n for n, _ in failed]}")
+        assert [f.file for f in fights] == ["pages/9001", "pages/9002"] and [n for n, _ in failed] == ["pages/9003"]
+        assert {"file", "round", "jab_landed"} <= set(compubox.fighter_rounds(fights)[0])
+        if importlib.util.find_spec("reportlab") and importlib.util.find_spec("pypdf"):
+            _write_pdf(folder / "DUNFRO02022026.pdf", DRAW)
+            fights, _ = compubox.load_fights(folder)
+            assert sorted(f.file for f in fights) == ["DUNFRO02022026.pdf", "pages/9001"]   # the draw counted once
+            out = io.StringIO()
+            with redirect_stdout(out):
+                compubox.run(None, folder)
+            assert "(1 PDF, 1 saved page)" in out.getvalue(), out.getvalue()[:400]
 
 
 # --------------------------------------------------------------------------- #
