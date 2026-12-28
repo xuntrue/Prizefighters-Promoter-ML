@@ -17,6 +17,7 @@ from pathlib import Path
 
 import argparse
 import io
+import re
 import sqlite3
 import sys
 import traceback
@@ -24,7 +25,7 @@ import traceback
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` and `analysis` can be imported
 
 from analysis import fighters, lineage, prefight, rankings, results                     # noqa: E402
-from analysis.common import completed_bouts, connect, punch_totals                       # noqa: E402
+from analysis.common import completed_bouts, connect, fighter_names, punch_totals        # noqa: E402
 from analysis.run_analysis import run_analysis                                          # noqa: E402
 from api.PrizeFighterAPI import (                                                       # noqa: E402
     AFTERMATH_TENDENCIES, PUNCH_TYPES, Aftermath, Attributes, BoutResult, CareerStatistics, FighterRecord, NewBout,
@@ -328,6 +329,43 @@ def test_lineage_report():
     assert "replaced by" not in text                       # snapshots agree with the bouts
     assert "No champion and no title bouts yet" in text    # the other divisions
     w.close()
+
+
+def test_lineage_lists_every_title_bout():
+    """League: each division's table lists all its title bouts, champion going in and outcome. A vacant belt: a
+    drawn title bout leaves it vacant, the next one is won ('won the vacant title'), then defended ('retained')."""
+    w = World()
+    League(w)
+    with connect(w.api._db_path) as conn:
+        text = report(lineage.run, conn)
+    welter = text[text.index("Welterweight"):text.index("Middleweight")]
+    assert "All title bouts (2)" in welter
+    assert re.search(r"2026-12-12 +T Alvarez +T Brooks def\. T Alvarez +KO R7 +new champion", welter), welter
+    assert re.search(r"2027-01-09 +T Brooks +T Brooks def\. T Castillo +UD +retained", welter), welter
+    w.close()
+
+    from tests.test_belt_history import title_bout
+    w = World()
+    a, b, c = w.fighter("US"), w.fighter("GB"), w.fighter("MX")
+    title_bout(w, w.welterweight, a, b, 0, None)         # draw: still vacant
+    title_bout(w, w.welterweight, a, b, 1, b)            # B wins the vacant title
+    title_bout(w, w.welterweight, b, c, 2, b)            # and defends it
+    with connect(w.api._db_path) as conn:
+        names = fighter_names(conn)
+        text = report(lineage.run, conn)
+    welter = text[text.index("Welterweight"):]
+    say(welter[:900])
+    bout_rows = [line for line in welter.splitlines() if re.match(r"\s+\d{4}-\d\d-\d\d +(vacant|\S)", line)
+                 and (" drew with " in line or " def. " in line)]
+    assert len(bout_rows) == 3, bout_rows
+    assert "vacant" in bout_rows[0] and f"{names[a]} drew with {names[b]}" in bout_rows[0] and "still vacant" in bout_rows[0]
+    assert "vacant" in bout_rows[1] and f"{names[b]} def. {names[a]}" in bout_rows[1] and "won the vacant title" in bout_rows[1]
+    assert f"{names[b]} def. {names[c]}" in bout_rows[2] and bout_rows[2].rstrip().endswith("retained"), bout_rows[2]
+    w.close()
+    champion = lineage.Reign(fighter_id=9, start="2026-12-12", how="")        # a bout the champion (9) wasn't in
+    assert lineage._outcome({"red": 1, "blue": 2, "winner": 1}, champion, {}) == "won the title, without the champion"
+    assert lineage._outcome({"red": 1, "blue": 2, "winner": None}, champion, {}) == "draw, without the champion"
+    assert lineage._outcome({"red": 9, "blue": 2, "winner": None}, champion, {}) == "retained (draw)"
 
 
 def test_lineage_uses_the_belt_history():
