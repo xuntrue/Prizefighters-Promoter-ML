@@ -360,6 +360,13 @@ class PrizefighterAPI:
         with self._connect() as conn:
             return bouts.schedule_bout(conn, bout, game_state.get_in_game_date(conn))
 
+    def get_head_to_head(self, fighter_a: int, fighter_b: int, exclude_bout_id: int | None = None) -> list[dict]:
+        """Every bout between the two fighters, oldest first, recorded or still booked: `bout_id, bout_date, status,
+        scheduled_rounds, winner_fighter_id, method, draw_type, end_round` (the last four None until recorded).
+        A new bout between them would be meeting number len(result) + 1."""
+        with self._connect() as conn:
+            return bouts.head_to_head(conn, fighter_a, fighter_b, exclude_bout_id)
+
     def get_medical_suspension(self, fighter_id: int) -> dict | None:
         """The medical suspension from the fighter's last bout (lost by KO/TKO), or None:
         `{bout_id, bout_date, method, cleared_on}` (cleared_on = the first date they may fight again)."""

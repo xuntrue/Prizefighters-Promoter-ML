@@ -120,6 +120,27 @@ def _fighter_row(conn: sqlite3.Connection, fighter_id: int) -> sqlite3.Row | Non
         (fighter_id,),
     ).fetchone()
 
+def head_to_head(conn: sqlite3.Connection, fighter_a: int, fighter_b: int,
+                 exclude_bout_id: int | None = None) -> list[dict]:
+    """Every bout between the two fighters, oldest first, recorded or still on the books (a cancelled bout is
+    deleted, so it doesn't count): `bout_id, bout_date, status, scheduled_rounds, winner_fighter_id` (None: no
+    winner or no result yet), `method, draw_type, end_round` (None until recorded). `exclude_bout_id`: leave out
+    the bout being edited."""
+    rows = conn.execute(
+        """
+        SELECT b.bout_id, b.bout_date, b.status, b.scheduled_rounds,
+               r.winner_fighter_id, r.method, r.draw_type, r.end_round
+        FROM bouts b
+        LEFT JOIN bout_results r ON r.bout_id = b.bout_id
+        WHERE ((b.red_fighter_id = ? AND b.blue_fighter_id = ?) OR (b.red_fighter_id = ? AND b.blue_fighter_id = ?))
+          AND b.bout_id IS NOT ?
+        ORDER BY b.bout_date, b.bout_id
+        """,
+        (fighter_a, fighter_b, fighter_b, fighter_a, exclude_bout_id),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def medical_suspension(conn: sqlite3.Connection, fighter_id: int) -> dict | None:
     """The suspension from the fighter's LAST recorded bout, or None (not stopped, rule off, no bouts):
     `{bout_id, bout_date, method, cleared_on}`; cleared_on = the first date they may fight again."""

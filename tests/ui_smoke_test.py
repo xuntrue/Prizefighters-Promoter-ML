@@ -65,6 +65,7 @@ def main() -> int:
         check_prefight_skills(window.pages["Pre-fight Data"], api, under)   # fighters with nothing saved yet
         check_prefight_attributes(window.pages["Pre-fight Data"], api, prelim)
         check_results(window.pages["Results"], api, saturday, (main_bout, under, prelim))
+        check_schedule_suspension_and_rematch(window.pages["Schedule Bouts"], api, W, ids[4], ids[5], ids[2])
         check_date_corner(window, api)
         check_rank_change()
         return 0
@@ -155,19 +156,53 @@ def check_schedule_gyms(tab, api, world, welterweight: int) -> None:
     assert tab._blue_stars.toolTip().startswith("3.60 of 6 stars (60%")
     assert "Shared Gym" in tab._blue_stats["gym"].text() and "2028" not in tab._blue_stats["gym"].text()
     assert "can't be booked" in tab.gym_note.text(), tab.gym_note.text()
+    assert not tab.schedule_button.isEnabled() and "GYM_POLICY" in tab.schedule_button.toolTip()
     before, calls = len(api.get_pending_bouts()), len(QMessageBox.calls)
     tab._schedule_bout()                                         # refused with the policy on
     assert len(api.get_pending_bouts()) == before and "same gym" in QMessageBox.calls[calls][2]
     tab.blue.setCurrentIndex(tab.blue.findData(c))
     assert tab._blue_stats["gym"].text() == "Gym: -" and tab.gym_note.text() == ""
+    assert tab.schedule_button.isEnabled() and tab.schedule_button.toolTip() == ""
     schedule.GYM_POLICY = False
     try:
         tab.blue.setCurrentIndex(tab.blue.findData(b))
         assert "can't" not in tab.gym_note.text() and "Shared Gym" in tab.gym_note.text()
+        assert tab.schedule_button.isEnabled()
     finally:
         schedule.GYM_POLICY = True
     tab._reset_form()
     print("OK: schedule gyms: gym row (end date when ending soon, '-' without), same-gym note, GYM_POLICY refuses.")
+
+
+def check_schedule_suspension_and_rematch(tab, api, welterweight: int, loser: int, winner: int, other: int) -> None:
+    """After the prelim (loser stopped by winner on fight night): the loser's suspension disables Schedule bout for
+    a date before it clears (reason in the tooltip) and enables it from the clearing date; the pair is a rematch
+    ('fight II', with the first meeting's date and result), another opponent isn't."""
+    from ui.tabs import schedule_bouts_tab as schedule
+    fight_night = api.get_in_game_date()
+    api.set_in_game_date(fight_night + timedelta(days=2))         # scheduling is closed on a Saturday
+    tab.refresh()
+    tab.weight_class.setCurrentIndex(tab.weight_class.findData(welterweight))
+    tab.red.setCurrentIndex(tab.red.findData(loser))
+    tab.blue.setCurrentIndex(tab.blue.findData(other))
+    cleared = api.get_medical_suspension(loser)["cleared_on"]
+    dates = [tab.bout_date.itemData(i) for i in range(tab.bout_date.count()) if tab.bout_date.itemData(i)]
+    too_soon, clear = [d for d in dates if d < cleared], [d for d in dates if d >= cleared]
+    assert too_soon and clear, (dates, cleared)
+    tab.bout_date.setCurrentIndex(tab.bout_date.findData(too_soon[0]))
+    assert "medical suspension" in tab.gym_note.text() and not tab.schedule_button.isEnabled()
+    assert "medical suspension until" in tab.schedule_button.toolTip(), tab.schedule_button.toolTip()
+    assert "Rematch" not in tab.gym_note.text()
+    tab.bout_date.setCurrentIndex(tab.bout_date.findData(clear[0]))
+    assert tab.schedule_button.isEnabled() and "medical suspension" not in tab.gym_note.text()
+    tab.blue.setCurrentIndex(tab.blue.findData(winner))
+    note = tab.gym_note.text()
+    assert "this would be fight II." in note and "won by TKO in round 2" in note, note
+    assert schedule.roman(3) == "III" and schedule.roman(4) == "IV" and schedule.roman(9) == "IX"
+    tab._reset_form()
+    api.set_in_game_date(fight_night)
+    tab.refresh()
+    print("OK: schedule suspension and rematch: Schedule bout off while too soon (tooltip says why); 'fight II' note.")
 
 
 def check_schedule_filters(tab, api, world, welterweight: int) -> None:

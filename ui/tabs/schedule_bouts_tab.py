@@ -5,7 +5,10 @@ stars, the last one partly filled), their stats side by side (weight with the ga
 RECENT_BOUTS recorded results (W/L/D, method, opponent with flag, date) to help matchmaking.
 With GYM_POLICY on, two fighters under contract with the same gym can't be booked against each other. A fighter
 stopped (KO/TKO) in their last bout can't fight again within the medical suspension (api/bouts.py,
-MEDICAL_SUSPENSION / MEDICAL_SUSPENSION_DAYS); the note under the pickers says so, the pickers aren't filtered.
+MEDICAL_SUSPENSION / MEDICAL_SUSPENSION_DAYS); the note under the pickers says so, the pickers aren't filtered,
+and Schedule bout / Save changes is disabled while the chosen date is too soon (or, with GYM_POLICY on, while the
+two share a gym), with the reason in its tooltip. When the two have met before (recorded or still booked), the
+note says so: "Rematch: this would be fight II" and each earlier meeting with its date and result.
 
 Edit mode: select a 'scheduled' bout on the right and press Edit selected bout. The form on the left then
 edits that bout (date, rounds, title, corners; the division is locked) until Save changes or Discard changes.
@@ -69,8 +72,19 @@ SHOW_WEIGHT_GAP = False     # True: the heavier fighter's Weight row also shows 
 GYM_POLICY = True           # True: two fighters with active contracts at the same gym can't be booked against each other
 GYM_ENDING_MONTHS = 3       # a gym contract ending within this many months of the in-game date shows its end date
 GYM_CLASH_COLOUR = "#d32f2f"
+REMATCH_COLOUR = "#e0a000"  # the rematch lines under the pickers (a warning, not a block)
 NEW_TITLE, SCHEDULE_LABEL, CLEAR_LABEL = "Schedule a bout", "Schedule bout", "Clear"
 SAVE_LABEL, DISCARD_LABEL = "Save changes", "Discard changes"   # the same buttons while editing a bout
+
+def roman(number: int) -> str:
+    """1 -> 'I', 2 -> 'II', 4 -> 'IV', 14 -> 'XIV'."""
+    out = ""
+    for value, letters in ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"),
+                           (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")):
+        count, number = divmod(number, value)
+        out += letters * count
+    return out
+
 
 class ScheduleBoutsTab(QWidget):
     def __init__(self, api: PrizefighterAPI, parent: QWidget | None = None) -> None:
@@ -171,7 +185,7 @@ class ScheduleBoutsTab(QWidget):
         grid.addWidget(blue_heading, 0, 1)
         grid.addWidget(self.red, 1, 0)
         grid.addWidget(self.blue, 1, 1)
-        self.gym_note = QLabel("")               # same gym, and medical suspensions, for the chosen pair
+        self.gym_note = QLabel("")               # same gym, rematch and medical suspensions, for the chosen pair
         self.gym_note.setWordWrap(True)
         self.gym_note.setTextFormat(Qt.TextFormat.RichText)
         grid.addWidget(self.gym_note, 2, 0, 1, 2)
@@ -491,14 +505,18 @@ class ScheduleBoutsTab(QWidget):
         return None
 
     def _update_gym_note(self, *_args) -> None:
-        """ Under the pickers: same gym (an error with GYM_POLICY on), then any medical suspension: red when the chosen date is too soon, grey when no date is chosen yet, nothing once the date is clear of it."""
-        lines = []
+        """Under the pickers: same gym (an error with GYM_POLICY on), a rematch, then any medical suspension: red
+        when the chosen date is too soon, grey when no date is chosen yet, nothing once the date is clear of it.
+        Then enables or disables the schedule button: off for a red line (gym under GYM_POLICY, suspension)."""
+        lines, blockers = [], []
         gym = self._gym_clash()
         if gym is not None and GYM_POLICY:
             lines.append(f'<span style="color:{GYM_CLASH_COLOUR};">Both fighters are under contract with '
                          f"{gym}, so they can't be booked against each other.</span>")
+            blockers.append(f"Both fighters are under contract with {gym} (GYM_POLICY).")
         elif gym is not None:
             lines.append(f'<span style="color:#888;">Both fighters are under contract with {gym}.</span>')
+        lines += self._rematch_lines()
         chosen = self.bout_date.currentData()
         for combo in (self.red, self.blue):
             fighter_id = combo.currentData()
@@ -510,7 +528,43 @@ class ScheduleBoutsTab(QWidget):
             colour = GYM_CLASH_COLOUR if chosen is not None else "#888"
             lines.append(f'<span style="color:{colour};">{combo.currentText()} is on a medical suspension '
                          f"(lost by {suspension['method']} on {lost}): no bout before {cleared}.</span>")
+            if chosen is not None:
+                blockers.append(f"{combo.currentText()} is on a medical suspension until {cleared}.")
         self.gym_note.setText("<br>".join(lines))
+        self.schedule_button.setEnabled(not blockers)
+        self.schedule_button.setToolTip("\n".join(blockers))
+
+    def _rematch_lines(self) -> list[str]:
+        """'Rematch: this would be fight II', then one line per earlier meeting (date and result, or 'booked'),
+        when the two corners have met before; [] otherwise."""
+        red_id, blue_id = self.red.currentData(), self.blue.currentData()
+        if red_id is None or blue_id is None or red_id == blue_id:
+            return []
+        meetings = self.api.get_head_to_head(red_id, blue_id, self._editing["bout_id"] if self._editing else None)
+        if not meetings:
+            return []
+        names = {red_id: self.red.currentText(), blue_id: self.blue.currentText()}
+        style = f'<span style="color:{REMATCH_COLOUR};">'
+        lines = [f"{style}Rematch: these two have met before, so this would be fight "
+                 f"{roman(len(meetings) + 1)}.</span>"]
+        for n, m in enumerate(meetings, start=1):
+            when = date.fromisoformat(m["bout_date"]).strftime("%d %b %Y")
+            lines.append(f"{style}&nbsp;&nbsp;{roman(n)}: {when}, {self._meeting_result(m, names)}</span>")
+        return lines
+
+    @staticmethod
+    def _meeting_result(meeting: dict, names: dict[int, str]) -> str:
+        """'Perez won by MD', 'Perez won by TKO in round 5', 'draw (SD)', 'no result recorded' or 'booked'."""
+        if meeting["status"] != "completed":
+            return "booked (no result yet)"
+        if meeting["method"] is None:
+            return "no result recorded"
+        if meeting["winner_fighter_id"] is None:
+            return f"draw ({meeting['draw_type']})" if meeting["draw_type"] else meeting["method"].lower()
+        text = f"{names.get(meeting['winner_fighter_id'], '?')} won by {meeting['method']}"
+        if meeting["method"] in ("KO", "TKO", "RTD", "DQ") and meeting["end_round"]:
+            text += f" in round {meeting['end_round']}"
+        return text
 
     def _update_championship(self) -> None:
         class_id = self.weight_class.currentData()
