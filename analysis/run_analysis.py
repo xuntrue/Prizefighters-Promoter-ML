@@ -15,14 +15,15 @@ from pathlib import Path
 import sys
 import traceback
 
-from analysis import compubox, fighters, lineage, prefight, rankings, results
+from analysis import compubox, fighters, lineage, prefight, rankings, results, stance
 from analysis.common import connect, in_game_date
 
 ANALYSES = [
     ("Fighters signed",       fighters.run),
     ("Bout results",          results.run),
+    ("Stance",                stance.run),       # southpaw vs orthodox: exact binomial test
     ("Rankings and fighters", rankings.run),
-    ("Pre-fight data",        prefight.run),
+    #("Pre-fight data",        prefight.run),
     ("Championship lineage",  lineage.run),
     #("CompuBox (real world)", compubox.run),     # reads data/real-world-data/compubox/: *.pdf (needs pypdf) and pages/*/page.html
 ]

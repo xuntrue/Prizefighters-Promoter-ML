@@ -10,9 +10,9 @@ from analysis.common import (
     EDGE_HEADERS, completed_bouts, edge_row, fighter_names, month_label, pct, prefight_sides, weight_classes,
 )
 
-RANK_BANDS = (("#1-3", 1, 3), ("#4-7", 4, 7), ("#8-10", 8, 10))
-TOP_MOVERS = 8
-TOP_LONGEST = 10
+RANK_BANDS = (("#1-3", 1, 3), ("#4-6", 4, 6), ("#7-10", 7, 10))
+TOP_MOVERS = 10
+TOP_LONGEST = 20
 
 
 def run(conn: sqlite3.Connection) -> None:

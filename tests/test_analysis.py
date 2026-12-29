@@ -24,7 +24,7 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `api` and `analysis` can be imported
 
-from analysis import fighters, lineage, prefight, rankings, results                     # noqa: E402
+from analysis import fighters, lineage, prefight, rankings, results, stance             # noqa: E402
 from analysis.common import completed_bouts, connect, fighter_names, punch_totals        # noqa: E402
 from analysis.run_analysis import run_analysis                                          # noqa: E402
 from api.PrizeFighterAPI import (                                                       # noqa: E402
@@ -66,9 +66,9 @@ class League:
         self.w, api = w, w.api
         self.middleweight = next(c["weight_class_id"] for c in api.get_weight_classes() if c["name"] == "Middleweight")
         self.id = {}
-        for n, (last, country, weight, reach, stance, style, record) in enumerate(FIGHTERS):
+        for n, (last, country, weight, reach, fighter_stance, style, record) in enumerate(FIGHTERS):
             self.id[last] = api.sign_fighter(NewFighter(
-                "T", last, "Town", country, date(1990 + n % 8, 1 + n, 5), weight, reach, stance, style,
+                "T", last, "Town", country, date(1990 + n % 8, 1 + n, 5), weight, reach, fighter_stance, style,
                 record=FighterRecord(*record)))
         self.welter_ids = [self.id[f[0]] for f in FIGHTERS if f[2] < 150]
         self.middle_ids = [self.id[f[0]] for f in FIGHTERS if f[2] >= 150]
@@ -331,6 +331,38 @@ def test_lineage_report():
     w.close()
 
 
+def test_stance_statistics():
+    """The exact binomial test matches scipy's binomtest (values copied from it): 12 of 20 -> one-sided 0.2517,
+    two-sided 0.5034, Wilson 38.7%-78.1%; 15 of 20 -> 0.0207 (significant); 0 and n wins; sample sizes."""
+    test = stance.binomial_test(12, 20)
+    assert abs(test["greater"] - 0.2517223358154297) < 1e-12 and abs(test["two_sided"] - 0.5034446716308594) < 1e-12
+    low, high = stance.wilson_interval(12, 20)
+    assert abs(low - 0.38658150076225317) < 1e-9 and abs(high - 0.7811934676271829) < 1e-9
+    assert abs(stance.binomial_test(15, 20)["greater"] - 0.020694732666015625) < 1e-12
+    assert stance.binomial_test(0, 5)["greater"] == 1.0 and stance.binomial_test(5, 5)["greater"] == 0.5 ** 5
+    assert stance.binomial_test(5, 5)["two_sided"] == 2 * 0.5 ** 5
+    assert (stance.bouts_needed(0.55), stance.bouts_needed(0.60)) == (617, 153)
+    assert "reject H0" in stance.verdict(0.02, 15, 20) and "can't reject H0" in stance.verdict(0.25, 12, 20)
+    assert "no evidence" in stance.verdict(0.69, 2, 4)
+
+
+def test_stance_report():
+    """League: 4 orthodox-vs-southpaw bouts, southpaw won 2; the stance table moved here from the results report."""
+    w = World()
+    League(w)
+    with connect(w.api._db_path) as conn:
+        text = report(stance.run, conn)
+        assert "Win rate by stance" not in report(results.run, conn)
+    say(text[:600])
+    assert "Southpaw won 2 of 4 (50.0%)" in text
+    assert re.search(r"p-value, one-sided \(p > 0\.5\) +0\.6875", text), text
+    assert "no evidence of a southpaw advantage" in text and "Ability check" in text
+    bouts = completed_bouts(connect(w.api._db_path))
+    mixed = stance.mixed_bouts(bouts)
+    assert len(mixed) == 4 and all({b["red_stance"], b["blue_stance"]} == {"Orthodox", "Southpaw"} for b in mixed)
+    w.close()
+
+
 def test_lineage_lists_every_title_bout():
     """League: each division's table lists all its title bouts, champion going in and outcome. A vacant belt: a
     drawn title bout leaves it vacant, the next one is won ('won the vacant title'), then defended ('retained')."""
@@ -394,7 +426,7 @@ def test_master_script_runs_everything():
     say(out.getvalue()[-200:])
     assert code == 0, out.getvalue()
     assert "Done." in out.getvalue()
-    for name in ("FIGHTERS SIGNED", "BOUT RESULTS", "RANKINGS AND FIGHTERS", "PRE-FIGHT DATA", "CHAMPIONSHIP LINEAGE"):
+    for name in ("FIGHTERS SIGNED", "BOUT RESULTS", "STANCE", "RANKINGS AND FIGHTERS", "PRE-FIGHT DATA", "CHAMPIONSHIP LINEAGE"):
         assert name.lower() in out.getvalue().lower(), name
     w.close()
 

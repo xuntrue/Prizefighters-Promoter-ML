@@ -76,7 +76,7 @@ python tests/test_bout_prefight.py             # 9 cases: linking a bout to the 
 python tests/test_results.py                   # 21 cases: card verdicts, the three modes, clock speed, every rule, records, upgrades
 python tests/test_advance.py                   # 6 cases: what blocks the Next day button
 python tests/test_post_bout.py                 # 12 cases: career statistics, tendencies and skills (XP) written after a bout
-python tests/test_analysis.py                  # 10 cases: builds a small league, runs every analysis, read-only, empty DB
+python tests/test_analysis.py                  # 13 cases: builds a small league, runs every analysis, read-only, empty DB, stance test vs scipy
 python tests/test_belt_history.py              # 12 cases: belt history, no vacating on a Saturday, reigns, title bouts crowning, upgrades from v19, v18 and v1
 python tests/test_medical_suspension.py        # 5 cases: KO/TKO losses suspend until day 28, edits, last bout only, flag + days
 python tests/test_update_bout.py               # 7 cases: changing a scheduled bout (date, rounds, corners, title slot, rules)
@@ -100,7 +100,7 @@ Prizefighters-Promoter-ML/
 │   ├── common.py            read-only connection + version check, shared queries (completed bouts, punch totals,
 │   │                        pre-fight sheets), small statistics (describe, "did the higher value win" edges)
 │   ├── formatter.py         printing: title, subtitle, note, histogram (optional %), table, distribution (pandas)
-│   ├── fighters.py, results.py, rankings.py, prefight.py, lineage.py      one sub-analysis each, run(conn)
+│   ├── fighters.py, results.py, stance.py, rankings.py, prefight.py, lineage.py      one sub-analysis each, run(conn)
 │   ├── compubox.py          real-world CompuBox PDFs and saved pages: parse + check (parse_report, parse_page, load_fights), fighter_rounds()
 │   └── compubox_fetch.py    saves compuboxdata.com stats pages (headless browser) into compubox/pages/<id>/
 │                            (one row per fighter per round, for comparing with the game later), and run()
@@ -300,7 +300,7 @@ Gyms have a name, country, one strength (Jab, Cross, Lead Hook, Rear Hook, Lead 
 1. Move the bout `evented -> meta` after a pre-fight save (question 9). New pre-fight sections, if any, go into `save_prefight_data` so a save stays one transaction.
 2. **Title bouts and belts** (question 10): crown champions from title-bout results (`set_champion` exists but is unused), keep title lineage. Then: a view of recorded results. (Undo on fight night now exists; correcting a result after fight night does not.) (Career statistics and tendencies are now written after each bout: see Results.)
 3. A retired-fighters view and a way to reinstate (`reinstate_fighter` exists, no UI; it does not give belts back). A belt-history view in the UI (the API has `get_belt_history` / `get_reigns`; `analysis/lineage.py` already uses it).
-4. More analysis as data grows (the "edge" tables in `analysis/prefight.py` are a first look at model features), then the outcome-prediction model. Once results crown champions (step 2), `analysis/lineage.py` can drop its inference.
+4. More analysis as data grows (`analysis/stance.py` tests whether southpaws win more: an **exact one-sided binomial test** on the decided orthodox-vs-southpaw bouts, H0 p = 0.5 vs H1 p > 0.5, with a Wilson 95% interval, the bouts needed to detect a 55%/60% edge, and an ability check comparing the two sides' attribute totals; pure Python, no scipy; the "edge" tables in `analysis/prefight.py` are a first look at model features), then the outcome-prediction model. Once results crown champions (step 2), `analysis/lineage.py` can drop its inference.
 
 ---
 

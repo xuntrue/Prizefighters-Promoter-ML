@@ -13,7 +13,7 @@ from analysis.common import (
     prefight_sides, punch_totals, side, winner_loser_pairs,
 )
 from api.PrizeFighterAPI import (
-    CLOCK_SPEEDS, PUNCH_LABELS, PUNCH_TYPES, ROUND_SECONDS, STANCES, STYLES, format_stoppage_time,
+    CLOCK_SPEEDS, PUNCH_LABELS, PUNCH_TYPES, ROUND_SECONDS, STYLES, format_stoppage_time,
 )
 
 METHOD_ORDER = ["KO", "TKO", "UD", "SD", "MD", "DRAW"]
@@ -108,13 +108,7 @@ def _corners_and_matchups(bouts: list[dict], decided: list[dict]) -> None:
     for b in decided:
         wins[(b[f"{side(b, b['winner'])}_style"], b[f"{side(b, b['loser'])}_style"])] += 1
     formatter.table(["winner \\ loser"] + list(STYLES), [[s] + [wins[(s, o)] for o in STYLES] for s in STYLES])
-
-    formatter.subtitle("Win rate by stance (every appearance)")
-    _win_rate_by(bouts, "stance", list(STANCES))
-    mixed = [b for b in decided if b["red_stance"] != b["blue_stance"]]
-    if mixed:
-        southpaw = sum(b[f"{side(b, b['winner'])}_stance"] == "Southpaw" for b in mixed)
-        formatter.note(f"Orthodox vs southpaw (decided): southpaw won {southpaw} of {len(mixed)} ({pct(southpaw, len(mixed))})")
+    # stance (win rates and the southpaw hypothesis test) is analysis/stance.py
 
 
 def _win_rate_by(bouts: list[dict], key: str, order: list[str]) -> None:
